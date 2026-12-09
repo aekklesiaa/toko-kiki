@@ -210,7 +210,7 @@ const fmtTime = t => new Date(t).toLocaleTimeString('id-ID', { hour: '2-digit', 
 /* ================= state ================= */
 const S = {
   token: store.get('token'), user: store.get('user'), settings: null, products: [],
-  cart: store.get('cart') || {}, sumber: store.get('sumber') || 'toko', pembeli: '', catatan: '',
+  cart: store.get('cart') || {}, sumber: store.get('sumber') || 'toko', pembeli: '', catatan: '', tanggal: '',
   view: 'kasir', cat: 'Semua', q: '',
   bq: '', sort: 'sku', lowOnly: false,
   orders: [], oSrc: 'semua', oPeriod: 'today', oq: '', oLoaded: false,
@@ -218,6 +218,9 @@ const S = {
   nota: null, notaNew: false, form: null, stock: null
 };
 const byId = id => S.products.find(p => p.id === id);
+const hasGrosir = p => p.grosir > 0 && p.minGrosir > 0;
+const priceFor = (p, qty) => hasGrosir(p) && qty >= p.minGrosir ? p.grosir : p.jual;
+const todayStr = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 
 /* ================= server ================= */
 // Link /exec dari Apps Script (Deploy → Kelola deployment). Ganti kalau deployment baru.
@@ -368,7 +371,7 @@ function renderKGrid() {
       <div class="ph" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ICON_IMG}</div>
       ${q ? `<span class="badge">${qn(q)} lsn</span>` : ''}
       <div class="pi"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-        <div class="prow"><div><div class="pr">${rp(p.jual)}</div><div class="st ${low ? 'low' : ''}">${p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' lsn'}</div></div>
+        <div class="prow"><div><div class="pr">${rp(p.jual)}</div>${hasGrosir(p) ? `<div class="st" style="color:var(--ok);font-weight:700">Grosir ${rpn(p.grosir)} ≥${qn(p.minGrosir)}</div>` : ''}<div class="st ${low ? 'low' : ''}">${p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' lsn'}</div></div>
         <span class="plus" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span></div>
       </div></button>`;
   }).join('');
@@ -388,11 +391,11 @@ function cleanCart() {
   saveCart();
 }
 function cartLines() {
-  return Object.keys(S.cart).map(id => { const p = byId(id); return p ? { p, qty: S.cart[id], sub: S.cart[id] * p.jual } : null; }).filter(Boolean);
+  return Object.keys(S.cart).map(id => { const p = byId(id); if (!p) return null; const qty = S.cart[id], harga = priceFor(p, qty); return { p, qty, harga, grosir: harga !== p.jual, sub: qty * harga }; }).filter(Boolean);
 }
 function cartTotals() {
   const ls = cartLines();
-  return { n: ls.length, lusin: r2(ls.reduce((a, l) => a + l.qty, 0)), total: ls.reduce((a, l) => a + l.sub, 0), laba: ls.reduce((a, l) => a + l.qty * (l.p.jual - l.p.modal), 0) };
+  return { n: ls.length, lusin: r2(ls.reduce((a, l) => a + l.qty, 0)), total: ls.reduce((a, l) => a + l.sub, 0), laba: ls.reduce((a, l) => a + l.qty * (l.harga - l.p.modal), 0) };
 }
 function renderCartBar() {
   const t = cartTotals();
@@ -417,7 +420,7 @@ function renderCart() {
         ${ls.length ? ls.map(l => `<div class="citem">
           <div class="thumb" style="width:48px;height:48px;border-radius:10px;background:${pastel(l.p.sku)}">${l.p.foto ? `<img src="${imgUrl(l.p.foto)}" alt="">` : ''}</div>
           <div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;line-height:1.25">${esc(l.p.nama)}</div>
-            <div class="sku">${esc(l.p.sku)} · ${rp(l.p.jual)}/lsn</div>
+            <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/lsn${l.grosir ? ' <span class="tag wa">GROSIR</span>' : hasGrosir(l.p) ? ` · grosir mulai ${qn(l.p.minGrosir)} lsn` : ''}</div>
             <div style="font-size:14px;font-weight:800;color:var(--p);margin-top:2px">${rp(l.sub)}</div>
             ${l.qty > l.p.stok ? `<div class="warn">Stok tinggal ${qn(l.p.stok)} lsn</div>` : ''}</div>
           <div class="stepper"><button data-act="dec" data-id="${esc(l.p.id)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.p.id)}" aria-label="Jumlah lusin"><button data-act="inc" data-id="${esc(l.p.id)}" aria-label="Tambah">+</button></div>
@@ -425,6 +428,8 @@ function renderCart() {
         <button class="lnk" style="display:block;padding:13px 14px" data-act="closeCart">+ Tambah barang lagi</button>
       </div>
       <label class="f">Catatan (opsional)<input id="cCatatan" placeholder="mis. sudah transfer, kirim JNT" value="${esc(S.catatan)}"></label>
+      <label class="f">Tanggal nota<input id="cTanggal" type="date" max="${todayStr()}" value="${esc(S.tanggal || todayStr())}"></label>
+      ${S.tanggal && S.tanggal !== todayStr() ? '<div class="note w" style="margin-top:-4px">Bon lama: nota dicatat di tanggal ini.</div>' : ''}
     </div>
     <div class="ovf">
       <div class="sum"><span>${t.n} barang · ${qn(t.lusin)} lusin</span><span>Laba ${rp(t.laba)}</span></div>
@@ -433,6 +438,7 @@ function renderCart() {
     </div></div>`;
   $('#cPembeli').addEventListener('input', e => S.pembeli = e.target.value);
   $('#cCatatan').addEventListener('input', e => S.catatan = e.target.value);
+  $('#cTanggal').addEventListener('change', e => { S.tanggal = e.target.value === todayStr() ? '' : e.target.value; renderCart(); });
   $$('[data-qty]', ov).forEach(inp => inp.addEventListener('change', () => {
     const v = r2(parseFloat(String(inp.value).replace(',', '.')));
     if (v > 0) S.cart[inp.dataset.qty] = v; else delete S.cart[inp.dataset.qty];
@@ -452,11 +458,12 @@ async function saveNota() {
   if (over) return toast(`Stok ${over.p.nama} tidak cukup`, 'err');
   const res = await guard('Menyimpan nota…', () => run('createNota', {
     sumber: S.sumber, pembeli: S.pembeli, catatan: S.catatan,
+    waktu: S.tanggal ? new Date(S.tanggal + 'T12:00:00').getTime() : null,
     items: ls.map(l => ({ id: l.p.id, qty: l.qty }))
   }));
   if (!res) return;
   mergeProducts(res.products);
-  S.cart = {}; S.pembeli = ''; S.catatan = ''; saveCart();
+  S.cart = {}; S.pembeli = ''; S.catatan = ''; S.tanggal = ''; saveCart();
   S.settings.nota_berikutnya = (Number(res.nota.no) || S.settings.nota_berikutnya) + 1;
   S.oLoaded = false; S.hLoaded = false;
   $('#cartOv').classList.add('hide');
@@ -482,7 +489,7 @@ function renderNota() {
           <div><div class="mu">No. nota</div><b>${esc(n.no)}</b></div>
           <div><div class="mu">Tanggal</div><b>${fmtDate(n.waktu)}</b></div>
           <div style="text-align:right"><div class="mu">Kepada</div><b>${esc(n.pembeli || '-')}</b></div></div>
-        <div class="sec">${n.items.map(l => `<div class="ln"><span>${esc(l.nama)}<br><span class="mu">${qn(l.qty)} lsn × ${rpn(l.harga)}</span></span><b>${rpn(l.subtotal)}</b></div>`).join('')}</div>
+        <div class="sec">${n.items.map(l => `<div class="ln"><span>${esc(l.nama)}<br><span class="mu">${qn(l.qty)} lsn × ${rpn(l.harga)}${l.grosir ? ' (grosir)' : ''}</span></span><b>${rpn(l.subtotal)}</b></div>`).join('')}</div>
         <div class="sec" style="display:flex;justify-content:space-between;align-items:baseline"><b>Total (${qn(n.totalLusin)} lsn)</b><b style="font-size:18px">${rp(n.omzet)}</b></div>
         ${n.catatan ? `<div style="padding-top:8px" class="mu">Catatan: ${esc(n.catatan)}</div>` : ''}
         ${st.rekening ? `<div style="padding-top:10px" class="mu">Rekening: <b style="color:var(--tx)">${esc(st.rekening)}</b></div>` : ''}
@@ -561,7 +568,7 @@ function renderBList() {
       <button data-act="editProduct" data-id="${esc(p.id)}" style="flex:1;min-width:0;display:flex;gap:12px;align-items:center;border:0;background:transparent;padding:0;text-align:left">
         <div class="thumb" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ''}</div>
         <div style="flex:1;min-width:0"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(p.jual)} · <span style="color:var(--ok);font-weight:700">Laba ${rp(p.jual - p.modal)}</span></div></div>
+          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(p.jual)}${hasGrosir(p) ? ` · Grosir ${rp(p.grosir)} ≥${qn(p.minGrosir)} lsn` : ''} · <span style="color:var(--ok);font-weight:700">Laba ${rp(p.jual - p.modal)}</span></div></div>
       </button>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="pill ${low ? 'low' : ''}">${qn(p.stok)} lsn</span>
@@ -572,8 +579,8 @@ function renderBList() {
 
 /* ================= FORM BARANG ================= */
 function openForm(p) {
-  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), isi: p.isi, modal: p.modal, jual: p.jual, batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
-    : { id: '', sku: '', nama: '', kategori: '', importir: [], isi: 12, modal: '', jual: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
+  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), isi: p.isi, modal: p.modal, jual: p.jual, grosir: p.grosir || '', minGrosir: p.minGrosir || '', batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
+    : { id: '', sku: '', nama: '', kategori: '', importir: [], isi: 12, modal: '', jual: '', grosir: '', minGrosir: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
   $('#formOv').classList.remove('hide');
   renderForm();
 }
@@ -602,6 +609,10 @@ function renderForm() {
         <label class="f">Modal / lusin (Rp)<input id="fModal" type="number" inputmode="numeric" value="${esc(f.modal)}"></label>
         <label class="f">Jual / lusin (Rp)<input id="fJual" type="number" inputmode="numeric" value="${esc(f.jual)}"></label>
       </div>
+      <div class="two">
+        <label class="f">Harga grosir / lusin (Rp)<input id="fGrosir" type="number" inputmode="numeric" value="${esc(f.grosir)}" placeholder="kosongkan kalau tidak ada"></label>
+        <label class="f">Grosir mulai (lusin)<input id="fMinGrosir" type="number" inputmode="decimal" value="${esc(f.minGrosir)}" placeholder="mis. 10"></label>
+      </div>
       <div class="note ok" id="fLaba"></div>
       <div class="two">
         ${isNew ? `<label class="f">Stok awal (lusin)<input id="fStok" type="number" inputmode="decimal" value="${esc(f.stokAwal)}"></label>`
@@ -614,8 +625,8 @@ function renderForm() {
     </div>
     <div class="ovf" style="display:flex;gap:10px"><button class="btn" style="flex:1" data-act="closeForm">Batal</button><button class="btn pri" style="flex:2" data-act="saveProduct">Simpan</button></div>
   </div>`;
-  const bind = (id, key) => { const i = $(id); if (i) i.addEventListener('input', () => { f[key] = i.value; if (key === 'modal' || key === 'jual') updLaba(); }); };
-  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual');
+  const bind = (id, key) => { const i = $(id); if (i) i.addEventListener('input', () => { f[key] = i.value; if (key === 'modal' || key === 'jual' || key === 'grosir') updLaba(); }); };
+  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual'); bind('#fGrosir', 'grosir'); bind('#fMinGrosir', 'minGrosir');
   bind('#fStok', 'stokAwal'); bind('#fBatas', 'batas'); bind('#fCatatan', 'catatan');
   updLaba();
   $('#fFoto').addEventListener('change', async e => {
@@ -626,8 +637,9 @@ function renderForm() {
 function updLaba() {
   const f = S.form, l = (Number(f.jual) || 0) - (Number(f.modal) || 0);
   const el = $('#fLaba'); if (!el) return;
-  el.textContent = 'Laba per lusin: ' + rp(l);
-  el.className = 'note ' + (l < 0 ? 'w' : 'ok');
+  const g = Number(f.grosir) || 0, lg = g - (Number(f.modal) || 0);
+  el.textContent = 'Laba per lusin: ' + rp(l) + (g > 0 ? ' · grosir ' + rp(lg) : '');
+  el.className = 'note ' + (l < 0 || (g > 0 && lg < 0) ? 'w' : 'ok');
 }
 function resizeImage(file, max) {
   return new Promise((res, rej) => {
@@ -647,9 +659,10 @@ async function saveProduct() {
   const f = S.form;
   if (!String(f.nama).trim()) return toast('Nama barang wajib diisi', 'err');
   if (!String(f.sku).trim()) return toast('SKU wajib diisi', 'err');
+  if (Number(f.grosir) > 0 && !(Number(f.minGrosir) > 0)) return toast('Isi "Grosir mulai" (lusin)', 'err');
   const p = await guard('Menyimpan barang…', () => run('saveProduct', {
     id: f.id, sku: f.sku, nama: f.nama, kategori: f.kategori, importir: f.importir, isi: f.isi,
-    modal: f.modal, jual: f.jual, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
+    modal: f.modal, jual: f.jual, grosir: f.grosir, minGrosir: f.minGrosir, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
     fotoData: f.fotoData, hapusFoto: f.hapusFoto
   }));
   if (!p) return;
@@ -728,7 +741,7 @@ async function loadOrders() {
 function renderPesanan() {
   const el = $('#v-pesanan');
   if (!el.dataset.built) {
-    el.innerHTML = `<header class="top"><b style="font-size:20px;display:block">Pesanan &amp; nota</b>
+    el.innerHTML = `<header class="top"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><b style="font-size:20px">Pesanan &amp; nota</b><button class="btn sm pri" data-act="newNota">+ Nota baru</button></div>
       <div style="display:flex;gap:8px;margin-top:12px">
         <div class="seg" id="oSeg" style="flex:1;padding:3px"></div>
         <select id="oPer" aria-label="Periode" style="width:auto;height:44px;font-size:13px;font-weight:700">${PERIODS.map(p => `<option value="${p[0]}">${p[1]}</option>`).join('')}</select>
@@ -759,7 +772,7 @@ function renderPesanan() {
           <div style="font-weight:600;margin-top:3px">${esc(o.pembeli || 'Tanpa nama')}</div>
           <div class="mu" style="font-size:12px">${S.oPeriod === 'today' || S.oPeriod === 'yesterday' ? fmtTime(o.waktu) : fmtDate(o.waktu, true)} · ${qn(o.totalLusin)} lusin</div></div>
         <div style="text-align:right"><b>${rp(o.omzet)}</b><div class="mu" style="font-size:12px">Buka nota ›</div></div></button>`).join('')
-    : `<div class="card empty"><b>Belum ada pesanan</b>Tidak ada pesanan di rentang waktu ini.</div>`;
+    : `<div class="card empty"><b>Belum ada pesanan</b>Tidak ada pesanan di rentang waktu ini.<div style="margin-top:14px"><button class="btn pri" data-act="newNota">+ Catat nota / bon</button></div><div style="font-size:12px;margin-top:8px">Bon lama? Pilih tanggalnya di keranjang.</div></div>`;
 }
 
 /* ================= RIWAYAT ================= */
@@ -877,6 +890,7 @@ document.addEventListener('click', e => {
     case 'inc': stepCart(id, 1); break;
     case 'saveNota': saveNota(); break;
     case 'closeNota': closeNota(); break;
+    case 'newNota': setView('kasir'); setTimeout(() => { const i = $('#kq'); if (i) i.focus(); }, 50); toast('Pilih barang, lalu buka keranjang'); break;
     case 'newTrx': closeNota(); setView('kasir'); setTimeout(() => { const i = $('#kq'); if (i) i.focus(); }, 50); break;
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
