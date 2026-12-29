@@ -527,7 +527,10 @@ function renderNota() {
         <button class="btn" data-act="print"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F1A1C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5M7 17H4v-7h16v7h-3"/><rect x="7" y="14" width="10" height="6"/></svg>Cetak</button>
       </div>
       ${isAndroid ? '<button class="btn pri" style="width:100%" data-act="strukRawbt">Cetak struk (aplikasi RawBT)</button>' : ''}
-      ${canStruk ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
+      ${isIOS && canBle() ? `<button class="btn pri" style="width:100%" data-act="strukBle">Cetak struk (printer Bluetooth)</button>
+      <button class="lnk" style="align-self:center" data-act="strukBleGanti">Ganti printer struk</button>` : ''}
+      ${isIOS && !canBle() ? '<div class="note ok">Mau cetak struk dari iPhone? Buka Toko KIKI lewat aplikasi <a href="https://apps.apple.com/app/id1492822055" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Bluefy</a> (gratis). Safari tidak bisa menyambung ke printer.</div>' : ''}
+      ${canStruk && !isIOS ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
       <button class="lnk" style="align-self:center" data-act="strukGanti">Ganti printer struk</button>` : ''}
     </div>
     ${S.notaNew ? `<div class="ovf"><button class="btn pri" style="width:100%" data-act="newTrx">Transaksi baru</button></div>` : ''}
@@ -546,6 +549,8 @@ async function notaPdf() {
 }
 /* ---- struk 58 mm lewat Web Serial (Chrome/Edge di laptop), perintah ESC/POS, 32 huruf per baris ---- */
 const isAndroid = /Android/i.test(navigator.userAgent);
+const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
+const canBle = () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice); // iPhone: hanya ada di browser Bluefy
 const canStruk = 'serial' in navigator;
 const STRUK_W = 32;
 const ascii = t => String(t == null ? '' : t).replace(/×/g, 'x').replace(/[·•]/g, '-').replace(/[–—−]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
@@ -625,6 +630,51 @@ async function cetakStruk(ganti) {
   } catch (e) { console.warn('struk', e); toast(e.message, 'err'); }
   finally {
     if (port && port.writable) await Promise.race([port.close().catch(() => {}), jeda(3000)]);
+    strukJalan = false; busy(false);
+  }
+}
+/* ---- iPhone: Web Bluetooth (BLE) lewat browser Bluefy. RPP02N: layanan 18F0, tulis ke 2AF1 ---- */
+const BLE_CETAK = [['000018f0-0000-1000-8000-00805f9b34fb', '00002af1-0000-1000-8000-00805f9b34fb'],
+  ['e7810a71-73ae-499d-8c15-faa9aef0c3f2', 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f']];
+let bleDev = null;
+async function bleSaluran(server) {
+  for (const [sv, ch] of BLE_CETAK) {
+    try { return await (await server.getPrimaryService(sv)).getCharacteristic(ch); } catch (e) { console.warn('ble', sv, e); }
+  }
+  throw new Error('Jalur cetak tidak ditemukan di perangkat ini. Pastikan yang dipilih RPP02N.');
+}
+async function cetakBle(ganti) {
+  if (strukJalan) return;
+  strukJalan = true;
+  try {
+    if (ganti) bleDev = null;
+    if (!bleDev) {
+      try {
+        bleDev = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE_CETAK[0][0]] }, { name: 'RPP02N' }], optionalServices: BLE_CETAK.map(x => x[0]) });
+      } catch (e) { console.warn('ble pilih', e); toast('Printer belum dipilih'); return; }
+      if (!bleDev) { toast('Printer belum dipilih'); return; }
+    }
+    busy('Mencetak struk…');
+    let ch;
+    try {
+      const server = await batasWaktu(bleDev.gatt.connect(), 15000, 'waktu habis');
+      ch = await batasWaktu(bleSaluran(server), 15000, 'waktu habis');
+    } catch (e) {
+      console.warn('ble sambung', e);
+      const m = String((e && e.message) || e);
+      throw new Error(m.startsWith('Jalur') ? m : 'Printer tidak tersambung. Pastikan menyala dan tidak dipakai HP lain, lalu coba "Ganti printer struk".');
+    }
+    const data = strukBytes(S.nota), pr = ch.properties || {};
+    const kirim = d => pr.writeWithoutResponse && ch.writeValueWithoutResponse ? ch.writeValueWithoutResponse(d)
+      : pr.write && ch.writeValueWithResponse ? ch.writeValueWithResponse(d) : ch.writeValue(d);
+    // 20 byte per paket: ukuran yang pasti muat di semua sambungan BLE
+    for (let i = 0; i < data.length; i += 20) { await batasWaktu(kirim(data.slice(i, i + 20)), 8000, 'Printer berhenti merespons. Matikan lalu nyalakan lagi printernya.'); await jeda(20); }
+    await jeda(1000);
+    toast('Struk dikirim ke printer', 'ok');
+  } catch (e) { console.warn('ble', e); toast(String((e && e.message) || e), 'err'); }
+  finally {
+    // dilepas supaya HP lain bisa memakai printernya
+    try { if (bleDev && bleDev.gatt) bleDev.gatt.disconnect(); } catch (e) {}
     strukJalan = false; busy(false);
   }
 }
@@ -1014,6 +1064,8 @@ document.addEventListener('click', e => {
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
     case 'strukRawbt': window.location.href = rawbtUrl(S.nota); break;
+    case 'strukBle': cetakBle(false); break;
+    case 'strukBleGanti': cetakBle(true); break;
     case 'struk': cetakStruk(false); break;
     case 'strukGanti': cetakStruk(true); break;
     case 'print': doPrint($('#notaCard')); break;
