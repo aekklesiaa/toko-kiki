@@ -10,6 +10,8 @@
  *   beda). Saat orang itu login pertama kali, PIN otomatis diacak (di-hash)
  *   dan tidak terbaca lagi.
  * Ganti PIN: tulis PIN baru di kolom pin, kosongkan kolom salt.
+ * Peran: kolom peran kosong / "pemilik" = akses penuh. "admin" = hanya catat
+ *   pesanan & cetak nota (modal, laba, stok, importir tidak dikirim).
  * Nonaktifkan: tulis FALSE di kolom aktif.
  * Keluarkan semua HP: jalankan fungsi `logoutSemua` dari editor.
  */
@@ -31,7 +33,7 @@ const COLS = {
   nota: ['no', 'waktu', 'sumber', 'pembeli', 'catatan', 'total_lusin', 'omzet', 'modal', 'laba', 'rincian', 'items_json', 'kasir'],
   riwayat: ['waktu', 'jenis', 'sku', 'nama', 'jumlah', 'stok_setelah', 'keterangan', 'oleh', 'satuan'],
   pengaturan: ['kunci', 'nilai'],
-  pengguna: ['nama', 'pin', 'salt', 'aktif']
+  pengguna: ['nama', 'pin', 'salt', 'aktif', 'peran']
 };
 
 const DEFAULT_SETTINGS = {
@@ -71,7 +73,9 @@ function api(token, action, payload) {
     if (action === 'logout') { logout_(token); return { ok: true, data: true }; }
     const fn = ACTIONS[action];
     if (!fn) throw new Error('Aksi tidak dikenal: ' + action);
-    return { ok: true, data: fn(payload || {}, user) };
+    if (!isAdmin_(user)) return { ok: true, data: fn(payload || {}, user) };
+    if (ADMIN_ACTIONS.indexOf(action) < 0) throw new Error('Akun admin tidak punya akses ke menu ini.');
+    return { ok: true, data: forAdmin_(fn(payload || {}, user)) };
   } catch (e) {
     const msg = String((e && e.message) || e);
     return { ok: false, error: msg, session: msg === 'SESSION' };
@@ -91,6 +95,24 @@ const ACTIONS = {
   saveSettings: saveSettings_,
   saveLists: saveLists_
 };
+
+/* ---- Peran admin ---- */
+
+const ADMIN_ACTIONS = ['bootstrap', 'products', 'createNota', 'listNota', 'notaPdf'];
+const ADMIN_HIDDEN = ['modal', 'modalGrosir', 'laba', 'stok', 'batas', 'importir'];
+
+/** Kosong / "pemilik" = akses penuh; isi lain (termasuk salah ketik) = admin terbatas. */
+function peran_(v) { const s = str_(v).toLowerCase(); return s === '' || s === 'pemilik' ? 'pemilik' : 'admin'; }
+function isAdmin_(user) { return peran_(user && user.peran) === 'admin'; }
+
+/** Buang semua kolom rahasia, sedalam apa pun, sebelum dikirim ke HP admin. */
+function forAdmin_(v) {
+  if (Array.isArray(v)) return v.map(forAdmin_);
+  if (!v || typeof v !== 'object') return v;
+  const o = {}, barang = 'jual' in v; // catatan barang bisa berisi info modal; catatan nota tetap dikirim
+  Object.keys(v).forEach(function (k) { if (ADMIN_HIDDEN.indexOf(k) < 0 && !(barang && k === 'catatan')) o[k] = forAdmin_(v[k]); });
+  return o;
+}
 
 /* ============================ MENU & SETUP ============================ */
 
@@ -160,11 +182,12 @@ function login_(p) {
   }
   const nama = str_(u.nama);
   const token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, '');
-  const sess = { email: nama, nama: nama, row: u._row, exp: Date.now() + SESSION_DAYS * 864e5 };
+  const peran = peran_(u.peran);
+  const sess = { email: nama, nama: nama, peran: peran, row: u._row, exp: Date.now() + SESSION_DAYS * 864e5 };
   const props = PropertiesService.getScriptProperties();
   props.setProperty('sess_' + token, JSON.stringify(sess));
   cleanSessions_(props);
-  return { token: token, user: { nama: nama } };
+  return { token: token, user: { nama: nama, peran: peran } };
 }
 
 function auth_(token) {
@@ -346,7 +369,7 @@ function activeRows_() { return rows_('barang').filter(function (r) { return r.i
 function listProducts_() { return activeRows_().map(product_); }
 
 function bootstrap_(p, user) {
-  return { settings: settings_(), products: listProducts_(), user: { nama: user.nama } };
+  return { settings: settings_(), products: listProducts_(), user: { nama: user.nama, peran: peran_(user.peran) } };
 }
 
 function saveProduct_(p, user) {
@@ -474,7 +497,7 @@ function createNota_(p, user) {
       if (!r) throw new Error('Ada barang yang sudah dihapus. Muat ulang data.');
       if (it.satuan && satuan_(it.satuan) !== satuan_(r.satuan)) throw new Error('Satuan ' + r.nama + ' sudah diganti. Muat ulang data, lalu cek jumlahnya.');
       const qty = round2_(num_(it.qty));
-      if (qty > num_(r.stok) + 1e-9) throw new Error('Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
+      if (qty > num_(r.stok) + 1e-9) throw new Error(isAdmin_(user) ? 'Stok ' + r.nama + ' tidak cukup. Hubungi pemilik.' : 'Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
       const harga = hargaFor_(r, qty), modal = modalFor_(r, qty);
       return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: satuan_(r.satuan), qty: qty, harga: harga, grosir: harga !== num_(r.jual), modal: modal, subtotal: round2_(qty * harga), _r: r };
     });
