@@ -27,9 +27,9 @@ const SHEET_NAMES = {
 };
 
 const COLS = {
-  barang: ['id', 'sku', 'nama', 'kategori', 'importir', 'isi_lusin', 'modal', 'jual', 'stok', 'batas', 'catatan', 'foto_id', 'aktif', 'dibuat', 'diubah', 'grosir', 'min_grosir'],
+  barang: ['id', 'sku', 'nama', 'kategori', 'importir', 'isi_lusin', 'modal', 'jual', 'stok', 'batas', 'catatan', 'foto_id', 'aktif', 'dibuat', 'diubah', 'grosir', 'min_grosir', 'satuan'],
   nota: ['no', 'waktu', 'sumber', 'pembeli', 'catatan', 'total_lusin', 'omzet', 'modal', 'laba', 'rincian', 'items_json', 'kasir'],
-  riwayat: ['waktu', 'jenis', 'sku', 'nama', 'jumlah', 'stok_setelah', 'keterangan', 'oleh'],
+  riwayat: ['waktu', 'jenis', 'sku', 'nama', 'jumlah', 'stok_setelah', 'keterangan', 'oleh', 'satuan'],
   pengaturan: ['kunci', 'nilai'],
   pengguna: ['nama', 'pin', 'salt', 'aktif']
 };
@@ -319,10 +319,22 @@ function uniq_(a) {
 
 /* ============================ BARANG ============================ */
 
+/** Satuan jual: lusin / pack / box. Data lama (kosong) = lusin. */
+function satuan_(v) { const s = str_(v).toLowerCase(); return s === 'pack' || s === 'box' ? s : 'lusin'; }
+function satuanPendek_(v) { const s = satuan_(v); return s === 'lusin' ? 'lsn' : s; }
+
+/** Total per satuan, mis. "12 lsn + 3 box". */
+function totalSatuan_(items) {
+  return ['lusin', 'pack', 'box'].map(function (u) {
+    const n = round2_(items.reduce(function (a, l) { return a + (satuan_(l.satuan) === u ? num_(l.qty) : 0); }, 0));
+    return n ? n + ' ' + satuanPendek_(u) : '';
+  }).filter(String).join(' + ');
+}
+
 function product_(r) {
   return {
     id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), kategori: str_(r.kategori),
-    importir: list_(r.importir), isi: num_(r.isi_lusin) || 12,
+    importir: list_(r.importir), satuan: satuan_(r.satuan), isi: num_(r.isi_lusin) || 12,
     modal: num_(r.modal), jual: num_(r.jual), grosir: num_(r.grosir), minGrosir: num_(r.min_grosir),
     stok: round2_(num_(r.stok)), batas: num_(r.batas),
     catatan: str_(r.catatan), foto: str_(r.foto_id), dibuat: ms_(r.dibuat)
@@ -341,7 +353,7 @@ function saveProduct_(p, user) {
   return withLock_(function () {
     const nama = str_(p.nama), sku = str_(p.sku).toUpperCase();
     if (!nama) throw new Error('Nama barang wajib diisi.');
-    if (num_(p.grosir) > 0 && !(num_(p.minGrosir) > 0)) throw new Error('Isi minimal lusin untuk harga grosir.');
+    if (num_(p.grosir) > 0 && !(num_(p.minGrosir) > 0)) throw new Error('Isi jumlah minimal untuk harga grosir.');
     if (!sku) throw new Error('SKU wajib diisi.');
     const all = activeRows_();
     const dup = all.filter(function (r) { return str_(r.sku).toUpperCase() === sku && str_(r.id) !== str_(p.id); })[0];
@@ -354,9 +366,11 @@ function saveProduct_(p, user) {
     if (p.hapusFoto) fotoId = '';
     if (p.fotoData) fotoId = savePhoto_(p.fotoData, sku);
 
+    // Aplikasi versi lama tidak mengirim satuan: pertahankan yang tersimpan.
+    const satuan = satuan_(p.satuan === undefined && row ? row.satuan : p.satuan);
     const base = {
       sku: sku, nama: nama, kategori: str_(p.kategori), importir: list_(p.importir).join(', '),
-      isi_lusin: num_(p.isi) || 12, modal: num_(p.modal), jual: num_(p.jual), batas: num_(p.batas),
+      satuan: satuan, isi_lusin: num_(p.isi) || 12, modal: num_(p.modal), jual: num_(p.jual), batas: num_(p.batas),
       grosir: num_(p.grosir), min_grosir: num_(p.minGrosir),
       catatan: str_(p.catatan), foto_id: fotoId, aktif: true, diubah: now
     };
@@ -370,7 +384,7 @@ function saveProduct_(p, user) {
     const obj = Object.assign({ id: Utilities.getUuid().slice(0, 8), stok: stokAwal, dibuat: now }, base);
     append_('barang', obj);
     if (stokAwal > 0) {
-      append_('riwayat', { waktu: now, jenis: 'Awal', sku: sku, nama: nama, jumlah: stokAwal, stok_setelah: stokAwal, keterangan: 'Stok awal', oleh: user.nama });
+      append_('riwayat', { waktu: now, jenis: 'Awal', sku: sku, nama: nama, jumlah: stokAwal, stok_setelah: stokAwal, keterangan: 'Stok awal', oleh: user.nama, satuan: satuan });
     }
     return product_(obj);
   });
@@ -415,7 +429,7 @@ function addStock_(p, user) {
     const s = sh_('barang');
     s.getRange(row._row, COLS.barang.indexOf('stok') + 1).setValue(baru);
     s.getRange(row._row, COLS.barang.indexOf('diubah') + 1).setValue(now);
-    append_('riwayat', { waktu: now, jenis: jenis, sku: row.sku, nama: row.nama, jumlah: round2_(baru - lama), stok_setelah: baru, keterangan: ket, oleh: user.nama });
+    append_('riwayat', { waktu: now, jenis: jenis, sku: row.sku, nama: row.nama, jumlah: round2_(baru - lama), stok_setelah: baru, keterangan: ket, oleh: user.nama, satuan: satuan_(row.satuan) });
     row.stok = baru;
     return product_(row);
   });
@@ -423,7 +437,7 @@ function addStock_(p, user) {
 
 /* ============================ NOTA / KASIR ============================ */
 
-/** Harga per lusin: harga grosir kalau jumlah >= minimal grosir. */
+/** Harga per satuan: harga grosir kalau jumlah >= minimal grosir. */
 function hargaFor_(r, qty) {
   const g = num_(r.grosir), min = num_(r.min_grosir);
   return g > 0 && min > 0 && qty >= min ? g : num_(r.jual);
@@ -451,10 +465,11 @@ function createNota_(p, user) {
     const lines = items.map(function (it) {
       const r = byId[str_(it.id)];
       if (!r) throw new Error('Ada barang yang sudah dihapus. Muat ulang data.');
+      if (it.satuan && satuan_(it.satuan) !== satuan_(r.satuan)) throw new Error('Satuan ' + r.nama + ' sudah diganti. Muat ulang data, lalu cek jumlahnya.');
       const qty = round2_(num_(it.qty));
-      if (qty > num_(r.stok) + 1e-9) throw new Error('Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' lsn.');
+      if (qty > num_(r.stok) + 1e-9) throw new Error('Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
       const harga = hargaFor_(r, qty), modal = num_(r.modal);
-      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), qty: qty, harga: harga, grosir: harga !== num_(r.jual), modal: modal, subtotal: round2_(qty * harga), _r: r };
+      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: satuan_(r.satuan), qty: qty, harga: harga, grosir: harga !== num_(r.jual), modal: modal, subtotal: round2_(qty * harga), _r: r };
     });
 
     const st = settings_();
@@ -462,7 +477,7 @@ function createNota_(p, user) {
     const now = waktuNota_(p.waktu);
     const omzet = lines.reduce(function (a, l) { return a + l.subtotal; }, 0);
     const modal = lines.reduce(function (a, l) { return a + l.qty * l.modal; }, 0);
-    const totalLusin = round2_(lines.reduce(function (a, l) { return a + l.qty; }, 0));
+    const totalLusin = round2_(lines.reduce(function (a, l) { return a + (l.satuan === 'lusin' ? l.qty : 0); }, 0)); // hanya barang bersatuan lusin
     const sumber = p.sumber === 'wa' ? 'WA' : 'Toko';
 
     const s = sh_('barang');
@@ -474,14 +489,14 @@ function createNota_(p, user) {
       s.getRange(l._r._row, stokCol).setValue(baru);
       l._r.stok = baru;
       updated.push(product_(l._r));
-      riwayat.push({ waktu: now, jenis: 'Keluar', sku: l.sku, nama: l.nama, jumlah: -l.qty, stok_setelah: baru, keterangan: 'Nota #' + no + (str_(p.pembeli) ? ' · ' + str_(p.pembeli) : ''), oleh: user.nama });
+      riwayat.push({ waktu: now, jenis: 'Keluar', sku: l.sku, nama: l.nama, jumlah: -l.qty, stok_setelah: baru, keterangan: 'Nota #' + no + (str_(p.pembeli) ? ' · ' + str_(p.pembeli) : ''), oleh: user.nama, satuan: l.satuan });
     });
 
-    const cleanLines = lines.map(function (l) { return { id: l.id, sku: l.sku, nama: l.nama, qty: l.qty, harga: l.harga, grosir: l.grosir, modal: l.modal, subtotal: l.subtotal }; });
+    const cleanLines = lines.map(function (l) { return { id: l.id, sku: l.sku, nama: l.nama, satuan: l.satuan, qty: l.qty, harga: l.harga, grosir: l.grosir, modal: l.modal, subtotal: l.subtotal }; });
     const nota = {
       no: no, waktu: now, sumber: sumber, pembeli: str_(p.pembeli), catatan: str_(p.catatan),
       total_lusin: totalLusin, omzet: round2_(omzet), modal: round2_(modal), laba: round2_(omzet - modal),
-      rincian: cleanLines.map(function (l) { return l.nama + ' ' + l.qty + ' lsn'; }).join('; '),
+      rincian: cleanLines.map(function (l) { return l.nama + ' ' + l.qty + ' ' + satuanPendek_(l.satuan); }).join('; '),
       items_json: JSON.stringify(cleanLines), kasir: user.nama
     };
     append_('nota', nota);
@@ -538,7 +553,7 @@ function rp_(n) {
 function notaHtml_(n, st) {
   const tgl = Utilities.formatDate(new Date(n.waktu), TZ, 'dd/MM/yyyy HH:mm');
   const rows = n.items.map(function (l) {
-    return '<tr><td>' + esc_(l.nama) + '<div class="m">' + esc_(l.sku) + '</div></td><td class="r">' + l.qty + '</td><td class="r">' + rp_(l.harga) + '</td><td class="r">' + rp_(l.subtotal) + '</td></tr>';
+    return '<tr><td>' + esc_(l.nama) + '<div class="m">' + esc_(l.sku) + '</div></td><td class="r">' + l.qty + ' ' + satuanPendek_(l.satuan) + '</td><td class="r">' + rp_(l.harga) + '</td><td class="r">' + rp_(l.subtotal) + '</td></tr>';
   }).join('');
   return '<html><head><meta charset="utf-8"><style>' +
     'body{font-family:Arial,sans-serif;font-size:11pt;color:#1F1A1C;margin:28px}' +
@@ -551,8 +566,8 @@ function notaHtml_(n, st) {
     '<div class="m">' + esc_(st.alamat) + (st.wa ? '<br>WA ' + esc_(st.wa) : '') + '</div>' +
     '<table style="margin-top:16px"><tr><td><b>Nota #' + esc_(n.no) + '</b><div class="m">' + tgl + ' · ' + esc_(n.sumber) + '</div></td>' +
     '<td class="r">Kepada:<br><b>' + esc_(n.pembeli || '-') + '</b></td></tr></table>' +
-    '<table><tr><th>Barang</th><th class="r">Lusin</th><th class="r">Harga/lsn</th><th class="r">Jumlah</th></tr>' + rows +
-    '<tr class="tot"><td>Total</td><td class="r">' + n.totalLusin + '</td><td></td><td class="r">Rp ' + rp_(n.omzet) + '</td></tr></table>' +
+    '<table><tr><th>Barang</th><th class="r">Jumlah</th><th class="r">Harga satuan</th><th class="r">Subtotal</th></tr>' + rows +
+    '<tr class="tot"><td>Total</td><td class="r">' + (n.items.length ? totalSatuan_(n.items) : n.totalLusin + ' lsn') + '</td><td></td><td class="r">Rp ' + rp_(n.omzet) + '</td></tr></table>' +
     (n.catatan ? '<div class="m" style="margin-top:8px">Catatan: ' + esc_(n.catatan) + '</div>' : '') +
     '<div class="box">' + (st.rekening ? 'Rekening: <b>' + esc_(st.rekening) + '</b><br>' : '') +
     (st.perhatian ? '<span class="m">Perhatian: ' + esc_(st.perhatian) + '</span>' : '') + '</div>' +
@@ -573,7 +588,7 @@ function history_(p) {
       return true;
     })
     .map(function (r) {
-      return { waktu: ms_(r.waktu), jenis: str_(r.jenis), sku: str_(r.sku), nama: str_(r.nama), jumlah: num_(r.jumlah), stok: num_(r.stok_setelah), ket: str_(r.keterangan), oleh: str_(r.oleh) };
+      return { waktu: ms_(r.waktu), jenis: str_(r.jenis), sku: str_(r.sku), nama: str_(r.nama), jumlah: num_(r.jumlah), stok: num_(r.stok_setelah), ket: str_(r.keterangan), oleh: str_(r.oleh), satuan: satuan_(r.satuan) };
     })
     .sort(function (a, b) { return b.waktu - a.waktu; })
     .slice(0, 1000);
