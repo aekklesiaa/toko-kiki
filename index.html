@@ -526,7 +526,8 @@ function renderNota() {
           : `<button class="btn" data-act="notaPdf"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9E1F5C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Buat PDF</button>`}
         <button class="btn" data-act="print"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F1A1C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5M7 17H4v-7h16v7h-3"/><rect x="7" y="14" width="10" height="6"/></svg>Cetak</button>
       </div>
-      ${canStruk ? `<button class="btn pri" style="width:100%" data-act="struk">Cetak struk (printer Bluetooth)</button>
+      ${isAndroid ? '<button class="btn pri" style="width:100%" data-act="strukRawbt">Cetak struk (aplikasi RawBT)</button>' : ''}
+      ${canStruk ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
       <button class="lnk" style="align-self:center" data-act="strukGanti">Ganti printer struk</button>` : ''}
     </div>
     ${S.notaNew ? `<div class="ovf"><button class="btn pri" style="width:100%" data-act="newTrx">Transaksi baru</button></div>` : ''}
@@ -544,6 +545,7 @@ async function notaPdf() {
   S.nota.pdfUrl = r.url; renderNota(); toast('PDF siap. Tekan "Buka PDF".', 'ok');
 }
 /* ---- struk 58 mm lewat Web Serial (Chrome/Edge di laptop), perintah ESC/POS, 32 huruf per baris ---- */
+const isAndroid = /Android/i.test(navigator.userAgent);
 const canStruk = 'serial' in navigator;
 const STRUK_W = 32;
 const ascii = t => String(t == null ? '' : t).replace(/×/g, 'x').replace(/[·•]/g, '-').replace(/[–—−]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
@@ -591,6 +593,8 @@ function strukBytes(n) {
   cmd(0x1b, 0x64, 4);
   return new Uint8Array(out);
 }
+/** Android: serahkan struk ke aplikasi RawBT, yang meneruskannya ke printer. */
+function rawbtUrl(n) { return 'intent:base64,' + btoa(String.fromCharCode(...strukBytes(n))) + '#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;'; }
 const jeda = ms => new Promise(r => setTimeout(r, ms));
 const batasWaktu = (p, ms, msg) => Promise.race([p, jeda(ms).then(() => { throw new Error(msg); })]);
 let strukJalan = false;
@@ -1009,6 +1013,7 @@ document.addEventListener('click', e => {
     case 'newTrx': closeNota(); setView('kasir'); setTimeout(() => { const i = $('#kq'); if (i) i.focus(); }, 50); break;
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
+    case 'strukRawbt': window.location.href = rawbtUrl(S.nota); break;
     case 'struk': cetakStruk(false); break;
     case 'strukGanti': cetakStruk(true); break;
     case 'print': doPrint($('#notaCard')); break;
