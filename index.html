@@ -528,7 +528,8 @@ function renderNota() {
       </div>
       ${isAndroid ? '<button class="btn pri" style="width:100%" data-act="strukRawbt">Cetak struk (aplikasi RawBT)</button>' : ''}
       ${isIOS && canBle() ? `<button class="btn pri" style="width:100%" data-act="strukBle">Cetak struk (printer Bluetooth)</button>
-      <button class="lnk" style="align-self:center" data-act="strukBleGanti">Ganti printer struk</button>` : ''}
+      <button class="lnk" style="align-self:center" data-act="strukBleGanti">Ganti printer struk</button>
+      <div class="note ok">Pilih RPP02N. Kalau tidak ada di daftar: tutup OpenLabel, matikan Bluetooth HP lain, lalu matikan dan nyalakan printernya.</div>` : ''}
       ${isIOS ? `<button class="btn ${canBle() ? '' : 'pri'}" style="width:100%" data-act="strukPdf">Cetak dengan OpenLabel</button>
       <button class="lnk" style="align-self:center" data-act="strukImg">OpenLabel tidak muncul? Kirim sebagai gambar</button>` : ''}
       ${canStruk && !isIOS ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
@@ -721,7 +722,7 @@ async function cetakBle(ganti) {
     if (ganti) bleDev = null;
     if (!bleDev) {
       try {
-        bleDev = await navigator.bluetooth.requestDevice({ filters: [{ services: [BLE_CETAK[0][0]] }, { name: 'RPP02N' }], optionalServices: BLE_CETAK.map(x => x[0]) });
+        bleDev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_CETAK.map(x => x[0]) });
       } catch (e) { console.warn('ble pilih', e); toast('Printer belum dipilih'); return; }
       if (!bleDev) { toast('Printer belum dipilih'); return; }
     }
@@ -1176,7 +1177,7 @@ document.addEventListener('click', e => {
 $('#stockBs').addEventListener('click', e => { if (e.target.id === 'stockBs') closeStock(); });
 
 /* Naikkan VERSI tiap kali tampilan diubah: HP yang masih menyimpan versi lama akan memuat ulang sendiri. */
-const VERSI = 2026122901;
+const VERSI = 2026122902;
 let cekTerakhir = 0;
 async function cekVersi() {
   if (Date.now() - cekTerakhir < 60000) return;
