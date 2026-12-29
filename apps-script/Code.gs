@@ -376,7 +376,6 @@ function saveProduct_(p, user) {
   return withLock_(function () {
     const nama = str_(p.nama), sku = str_(p.sku).toUpperCase();
     if (!nama) throw new Error('Nama barang wajib diisi.');
-    if (num_(p.grosir) > 0 && !(num_(p.minGrosir) > 0)) throw new Error('Isi jumlah minimal untuk harga grosir.');
     if (!sku) throw new Error('SKU wajib diisi.');
     const all = activeRows_();
     const dup = all.filter(function (r) { return str_(r.sku).toUpperCase() === sku && str_(r.id) !== str_(p.id); })[0];
@@ -394,7 +393,7 @@ function saveProduct_(p, user) {
     const base = {
       sku: sku, nama: nama, kategori: str_(p.kategori), importir: list_(p.importir).join(', '),
       satuan: satuan, isi_lusin: num_(p.isi) || 12, modal: num_(p.modal), jual: num_(p.jual), batas: num_(p.batas),
-      grosir: num_(p.grosir), min_grosir: num_(p.minGrosir),
+      grosir: num_(p.grosir), min_grosir: num_(p.minGrosir === undefined && row ? row.min_grosir : p.minGrosir), // tidak dipakai lagi
       modal_grosir: num_(p.modalGrosir === undefined && row ? row.modal_grosir : p.modalGrosir),
       catatan: str_(p.catatan), foto_id: fotoId, aktif: true, diubah: now
     };
@@ -461,16 +460,19 @@ function addStock_(p, user) {
 
 /* ============================ NOTA / KASIR ============================ */
 
-/** Harga per satuan: harga grosir kalau jumlah >= minimal grosir. */
+/** Harga & modal grosir disimpan per 1 grosir = 12 lusin (atau 12 pack / 12 box). */
+const GROSIR = 12;
+
+/** Harga per satuan: 12 ke atas = harga grosir / 12; di bawahnya harga jual (kosong = harga grosir / 12). */
 function hargaFor_(r, qty) {
-  const g = num_(r.grosir), min = num_(r.min_grosir);
-  return g > 0 && min > 0 && qty >= min ? g : num_(r.jual);
+  const g = num_(r.grosir), j = num_(r.jual);
+  return g > 0 && (qty >= GROSIR || !(j > 0)) ? g / GROSIR : j;
 }
 
-/** Modal per satuan: modal grosir (kalau diisi) saat harga grosir berlaku. */
+/** Modal per satuan, dengan aturan yang sama. */
 function modalFor_(r, qty) {
-  const g = num_(r.grosir), min = num_(r.min_grosir), mg = num_(r.modal_grosir);
-  return g > 0 && min > 0 && qty >= min && mg > 0 ? mg : num_(r.modal);
+  const mg = num_(r.modal_grosir), m = num_(r.modal);
+  return mg > 0 && ((num_(r.grosir) > 0 && qty >= GROSIR) || !(m > 0)) ? mg / GROSIR : m;
 }
 
 /** Waktu nota: sekarang, atau tanggal bon lama yang dipilih (tidak boleh di masa depan). */
@@ -499,14 +501,14 @@ function createNota_(p, user) {
       const qty = round2_(num_(it.qty));
       if (qty > num_(r.stok) + 1e-9) throw new Error(isAdmin_(user) ? 'Stok ' + r.nama + ' tidak cukup. Hubungi pemilik.' : 'Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
       const harga = hargaFor_(r, qty), modal = modalFor_(r, qty);
-      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: satuan_(r.satuan), qty: qty, harga: harga, grosir: harga !== num_(r.jual), modal: modal, subtotal: round2_(qty * harga), _r: r };
+      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: satuan_(r.satuan), qty: qty, harga: round2_(harga), grosir: num_(r.grosir) > 0 && qty >= GROSIR, modal: round2_(modal), modalTotal: qty * modal, subtotal: Math.round(qty * harga), _r: r };
     });
 
     const st = settings_();
     const no = padNo_(st.nota_berikutnya);
     const now = waktuNota_(p.waktu);
     const omzet = lines.reduce(function (a, l) { return a + l.subtotal; }, 0);
-    const modal = lines.reduce(function (a, l) { return a + l.qty * l.modal; }, 0);
+    const modal = lines.reduce(function (a, l) { return a + l.modalTotal; }, 0);
     const totalLusin = round2_(lines.reduce(function (a, l) { return a + (l.satuan === 'lusin' ? l.qty : 0); }, 0)); // hanya barang bersatuan lusin
     const sumber = p.sumber === 'wa' ? 'WA' : 'Toko';
 
