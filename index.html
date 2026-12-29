@@ -517,6 +517,8 @@ function renderNota() {
           : `<button class="btn" data-act="notaPdf"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9E1F5C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Buat PDF</button>`}
         <button class="btn" data-act="print"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F1A1C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V4h10v5M7 17H4v-7h16v7h-3"/><rect x="7" y="14" width="10" height="6"/></svg>Cetak</button>
       </div>
+      ${canStruk ? `<button class="btn pri" style="width:100%" data-act="struk">Cetak struk (printer Bluetooth)</button>
+      <button class="lnk" style="align-self:center" data-act="strukGanti">Ganti printer struk</button>` : ''}
     </div>
     ${S.notaNew ? `<div class="ovf"><button class="btn pri" style="width:100%" data-act="newTrx">Transaksi baru</button></div>` : ''}
   </div>`;
@@ -531,6 +533,87 @@ async function notaPdf() {
   const r = await guard('Membuat PDF…', () => run('notaPdf', { no: S.nota.no }));
   if (!r) return;
   S.nota.pdfUrl = r.url; renderNota(); toast('PDF siap. Tekan "Buka PDF".', 'ok');
+}
+/* ---- struk 58 mm lewat Web Serial (Chrome/Edge di laptop), perintah ESC/POS, 32 huruf per baris ---- */
+const canStruk = 'serial' in navigator;
+const STRUK_W = 32;
+const ascii = t => String(t == null ? '' : t).replace(/×/g, 'x').replace(/[·•]/g, '-').replace(/[–—−]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+  .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/\u00a0/g, ' ').replace(/[^\x20-\x7e\n]/g, '').trim();
+function wrapStruk(t, w = STRUK_W) {
+  const out = [];
+  ascii(t).split('\n').forEach(par => {
+    let cur = '';
+    par.split(/\s+/).filter(Boolean).forEach(word => {
+      while (word.length > w) { if (cur) { out.push(cur); cur = ''; } out.push(word.slice(0, w)); word = word.slice(w); }
+      if (!cur) cur = word; else if ((cur + ' ' + word).length <= w) cur += ' ' + word; else { out.push(cur); cur = word; }
+    });
+    if (cur) out.push(cur);
+  });
+  return out;
+}
+/** Kiri & kanan dalam satu baris; kalau tidak muat, kanan turun ke baris berikutnya. */
+function lrStruk(a, b) {
+  a = ascii(a); b = ascii(b);
+  if (a.length + b.length + 1 <= STRUK_W) return [a + ' '.repeat(STRUK_W - a.length - b.length) + b];
+  return wrapStruk(a).concat(b.padStart(STRUK_W));
+}
+function strukBytes(n) {
+  const st = S.settings, out = [];
+  const cmd = (...b) => out.push(...b);
+  const line = t => { for (const c of t) out.push(c.charCodeAt(0)); out.push(10); };
+  const lines = l => l.forEach(line), rule = () => line('-'.repeat(STRUK_W));
+  const center = v => cmd(0x1b, 0x61, v ? 1 : 0), bold = v => cmd(0x1b, 0x45, v ? 1 : 0), tall = v => cmd(0x1d, 0x21, v ? 1 : 0);
+  cmd(0x1b, 0x40);
+  center(1); bold(1); tall(1); lines(wrapStruk(st.nama_toko)); tall(0); bold(0);
+  lines(wrapStruk(st.alamat)); if (st.wa) lines(wrapStruk('WA ' + st.wa));
+  center(0); rule();
+  lines(lrStruk('Nota #' + n.no, fmtDate(n.waktu)));
+  lines(wrapStruk('Kepada: ' + (n.pembeli || '-'))); rule();
+  n.items.forEach(l => {
+    lines(wrapStruk(l.nama));
+    lines(lrStruk(`${qn(l.qty)} ${usat(l)} x ${rpn(l.harga)}`, rpn(l.subtotal)));
+  });
+  rule();
+  lines(lrStruk('Jumlah', unitText(notaItems(n), true)));
+  bold(1); tall(1); lines(lrStruk('TOTAL', rp(n.omzet))); tall(0); bold(0);
+  if (n.catatan) { rule(); lines(wrapStruk('Catatan: ' + n.catatan)); }
+  if (st.rekening) { rule(); lines(wrapStruk('Rekening: ' + st.rekening)); }
+  if (st.perhatian) { rule(); center(1); lines(wrapStruk(st.perhatian)); center(0); }
+  cmd(0x1b, 0x64, 4);
+  return new Uint8Array(out);
+}
+const jeda = ms => new Promise(r => setTimeout(r, ms));
+const batasWaktu = (p, ms, msg) => Promise.race([p, jeda(ms).then(() => { throw new Error(msg); })]);
+let strukJalan = false;
+async function cetakStruk(ganti) {
+  if (strukJalan) return;
+  strukJalan = true;
+  let port = null;
+  try {
+    const saved = await navigator.serial.getPorts();
+    if (ganti) { for (const p of saved) if (p.forget) await p.forget(); }
+    else port = saved[saved.length - 1] || null;
+    if (!port) {
+      try { port = await navigator.serial.requestPort(); }
+      catch (e) { if (e.name === 'NotFoundError') { toast('Printer belum dipilih'); return; } throw e; }
+    }
+    busy('Mencetak struk…');
+    try { await batasWaktu(port.open({ baudRate: 9600 }), 20000, 'waktu habis'); }
+    catch (e) {
+      console.warn('struk open', e);
+      throw new Error('Printer tidak tersambung. Pastikan menyala, lalu coba "Ganti printer struk".');
+    }
+    const data = strukBytes(S.nota), w = port.writable.getWriter();
+    try {
+      for (let i = 0; i < data.length; i += 128) { await batasWaktu(w.write(data.slice(i, i + 128)), 10000, 'Printer berhenti merespons. Matikan lalu nyalakan lagi printernya.'); await jeda(30); }
+      await jeda(800); // beri waktu data sampai sebelum sambungan ditutup
+    } finally { w.releaseLock(); }
+    toast('Struk dikirim ke printer', 'ok');
+  } catch (e) { console.warn('struk', e); toast(e.message, 'err'); }
+  finally {
+    if (port && port.writable) await Promise.race([port.close().catch(() => {}), jeda(3000)]);
+    strukJalan = false; busy(false);
+  }
 }
 function doPrint(el) {
   $$('.printable').forEach(x => x !== el && x.classList.remove('printable'));
@@ -917,6 +1000,8 @@ document.addEventListener('click', e => {
     case 'newTrx': closeNota(); setView('kasir'); setTimeout(() => { const i = $('#kq'); if (i) i.focus(); }, 50); break;
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
+    case 'struk': cetakStruk(false); break;
+    case 'strukGanti': cetakStruk(true); break;
     case 'print': doPrint($('#notaCard')); break;
     case 'openOrder': { const o = S.orders.find(x => x.no === b.dataset.no); if (o) openNota(o, false); break; }
     case 'oSrc': S.oSrc = v; renderPesanan(); break;
