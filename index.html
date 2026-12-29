@@ -529,8 +529,8 @@ function renderNota() {
       ${isAndroid ? '<button class="btn pri" style="width:100%" data-act="strukRawbt">Cetak struk (aplikasi RawBT)</button>' : ''}
       ${isIOS && canBle() ? `<button class="btn pri" style="width:100%" data-act="strukBle">Cetak struk (printer Bluetooth)</button>
       <button class="lnk" style="align-self:center" data-act="strukBleGanti">Ganti printer struk</button>` : ''}
-      ${isIOS && canShareImg() ? `<button class="btn ${canBle() ? '' : 'pri'}" style="width:100%" data-act="strukShare">Kirim struk ke aplikasi printer</button>` : ''}
-      ${isIOS && !canBle() ? '<div class="note ok">Pilih OpenLabel di menu Bagikan, atau simpan gambarnya lalu buka dari OpenLabel. Mau langsung cetak tanpa pindah aplikasi? Buka Toko KIKI di browser <a href="https://apps.apple.com/app/id1492822055" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Bluefy</a>.</div>' : ''}
+      ${isIOS ? `<button class="btn ${canBle() ? '' : 'pri'}" style="width:100%" data-act="strukPdf">Cetak dengan OpenLabel</button>
+      <button class="lnk" style="align-self:center" data-act="strukImg">OpenLabel tidak muncul? Kirim sebagai gambar</button>` : ''}
       ${canStruk && !isIOS ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
       <button class="lnk" style="align-self:center" data-act="strukGanti">Ganti printer struk</button>` : ''}
     </div>
@@ -638,7 +638,6 @@ async function cetakStruk(ganti) {
 const BLE_CETAK = [['000018f0-0000-1000-8000-00805f9b34fb', '00002af1-0000-1000-8000-00805f9b34fb'],
   ['e7810a71-73ae-499d-8c15-faa9aef0c3f2', 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f']];
 /* ---- gambar struk 58 mm untuk aplikasi printer (OpenLabel dll.) lewat menu Bagikan ---- */
-function canShareImg() { try { return !!navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.png', { type: 'image/png' })] }); } catch (e) { return false; } }
 /** Menggambar perintah ESC/POS yang sama dengan struk asli: 32 huruf per baris, lebar 768 px (2x 384 titik). */
 function strukCanvas(n) {
   const b = strukBytes(n), CW = 24, LH = 58, baris = [];
@@ -652,15 +651,16 @@ function strukCanvas(n) {
     } else if (b[i] === 10) { baris.push({ t: cur, al, bo, ta }); cur = ''; }
     else cur += String.fromCharCode(b[i]);
   }
-  const c = document.createElement('canvas');
-  c.width = CW * STRUK_W; c.height = 40 + baris.reduce((a, l) => a + LH * (l.ta ? 2 : 1), 0) + 40;
+  const c = document.createElement('canvas'), PAD = 80; // kepala cetak 48 mm di kertas 58 mm: sisi kiri-kanan dikosongkan
+  c.width = CW * STRUK_W + PAD * 2; c.height = 40 + baris.reduce((a, l) => a + LH * (l.ta ? 2 : 1), 0) + 40;
   const x = c.getContext('2d');
   x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
   x.fillStyle = '#000'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.translate(PAD, 0);
   let y = 40;
   baris.forEach(l => {
     const sy = l.ta ? 2 : 1, kiri = l.al ? Math.floor((STRUK_W - l.t.length) / 2) : 0;
-    if (/^-{32}$/.test(l.t)) x.fillRect(0, y + LH / 2 - 2, c.width, 3);
+    if (/^-{32}$/.test(l.t)) x.fillRect(0, y + LH / 2 - 2, CW * STRUK_W, 3);
     else {
       x.save(); x.translate(0, y); x.scale(1, sy);
       x.font = (l.bo ? 'bold' : '600') + ' 39px Menlo, "Courier New", monospace';
@@ -671,12 +671,41 @@ function strukCanvas(n) {
   });
   return c;
 }
-async function bagikanStruk() {
-  try {
-    const bin = atob(strukCanvas(S.nota).toDataURL('image/png').split(',')[1]);
-    const file = new File([Uint8Array.from(bin, h => h.charCodeAt(0))], `Struk-${S.nota.no}.png`, { type: 'image/png' });
-    await navigator.share({ files: [file] });
-  } catch (e) { if (!e || e.name !== 'AbortError') toast('Gagal membuka menu Bagikan', 'err'); }
+const isiData = url => Uint8Array.from(atob(url.split(',')[1]), h => h.charCodeAt(0));
+/** PDF satu halaman selebar 58 mm berisi gambar struk. */
+function strukPdf(c) {
+  const jpg = isiData(c.toDataURL('image/jpeg', .95)), W = 164.41, H = +(W * c.height / c.width).toFixed(2);
+  const enc = new TextEncoder(), part = [], pos = [];
+  let len = 0;
+  const put = d => { const u = typeof d === 'string' ? enc.encode(d) : d; part.push(u); len += u.length; };
+  const obj = (n, ...isi) => { pos[n] = len; put(n + ' 0 obj\n'); isi.forEach(put); put('\nendobj\n'); };
+  const gbr = `q ${W} 0 0 ${H} 0 0 cm /G Do Q`;
+  put('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Contents 4 0 R /Resources << /XObject << /G 5 0 R >> >> >>`);
+  obj(4, `<< /Length ${gbr.length} >>\nstream\n${gbr}\nendstream`);
+  obj(5, `<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`, jpg, '\nendstream');
+  const x = len;
+  put('xref\n0 6\n0000000000 65535 f \n' + [1, 2, 3, 4, 5].map(n => String(pos[n]).padStart(10, '0') + ' 00000 n \n').join('') + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${x}\n%%EOF`);
+  return new Blob(part, { type: 'application/pdf' });
+}
+async function bagikanStruk(pdf) {
+  const c = strukCanvas(S.nota), nama = 'Struk-' + S.nota.no;
+  const file = pdf ? new File([strukPdf(c)], nama + '.pdf', { type: 'application/pdf' })
+    : new File([isiData(c.toDataURL('image/png'))], nama + '.png', { type: 'image/png' });
+  let bisa = false;
+  try { bisa = !!navigator.canShare && navigator.canShare({ files: [file] }); } catch (e) {}
+  if (bisa) {
+    try { await navigator.share({ files: [file] }); return; }
+    catch (e) { if (e && e.name === 'AbortError') return; console.warn('share', e); }
+  }
+  // Tanpa menu Bagikan (mis. di Bluefy): tampilkan gambarnya untuk disimpan
+  const o = document.createElement('div');
+  o.style.cssText = 'position:fixed;inset:0;z-index:999;background:#1F1A1C;overflow:auto;padding:20px 16px;text-align:center;color:#fff;font-weight:600';
+  o.innerHTML = `<div style="margin-bottom:12px">Tekan lama gambar ini → Simpan ke Foto, lalu buka dari OpenLabel.</div><img alt="Struk" style="width:100%;max-width:340px;background:#fff" src="${c.toDataURL('image/png')}"><div style="margin-top:14px"><button class="btn" type="button">Tutup</button></div>`;
+  o.querySelector('button').onclick = () => o.remove();
+  document.body.appendChild(o);
 }
 let bleDev = null;
 async function bleSaluran(server) {
@@ -1106,7 +1135,8 @@ document.addEventListener('click', e => {
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
     case 'strukRawbt': window.location.href = rawbtUrl(S.nota); break;
-    case 'strukShare': bagikanStruk(); break;
+    case 'strukPdf': bagikanStruk(true); break;
+    case 'strukImg': bagikanStruk(false); break;
     case 'strukBle': cetakBle(false); break;
     case 'strukBleGanti': cetakBle(true); break;
     case 'struk': cetakStruk(false); break;
@@ -1145,7 +1175,23 @@ document.addEventListener('click', e => {
 });
 $('#stockBs').addEventListener('click', e => { if (e.target.id === 'stockBs') closeStock(); });
 
+/* Naikkan VERSI tiap kali tampilan diubah: HP yang masih menyimpan versi lama akan memuat ulang sendiri. */
+const VERSI = 2026122901;
+let cekTerakhir = 0;
+async function cekVersi() {
+  if (Date.now() - cekTerakhir < 60000) return;
+  cekTerakhir = Date.now();
+  try {
+    const h = await (await fetch(location.pathname + '?cek=' + Date.now(), { cache: 'no-store' })).text();
+    const v = Number((h.match(/const VERSI = (\d+)/) || [])[1]) || 0;
+    const sibuk = $$('.ov,.bs').some(o => !o.classList.contains('hide')) || strukJalan || S.pembeli || S.catatan;
+    if (v > VERSI && !sibuk && new URLSearchParams(location.search).get('v') !== String(v)) location.replace(location.pathname + '?v=' + v);
+  } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) cekVersi(); });
+
 boot();
+cekVersi();
 </script>
 </body>
 </html>
