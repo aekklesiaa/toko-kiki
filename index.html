@@ -529,7 +529,8 @@ function renderNota() {
       ${isAndroid ? '<button class="btn pri" style="width:100%" data-act="strukRawbt">Cetak struk (aplikasi RawBT)</button>' : ''}
       ${isIOS && canBle() ? `<button class="btn pri" style="width:100%" data-act="strukBle">Cetak struk (printer Bluetooth)</button>
       <button class="lnk" style="align-self:center" data-act="strukBleGanti">Ganti printer struk</button>` : ''}
-      ${isIOS && !canBle() ? '<div class="note ok">Mau cetak struk dari iPhone? Buka Toko KIKI lewat aplikasi <a href="https://apps.apple.com/app/id1492822055" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Bluefy</a> (gratis). Safari tidak bisa menyambung ke printer.</div>' : ''}
+      ${isIOS && canShareImg() ? `<button class="btn ${canBle() ? '' : 'pri'}" style="width:100%" data-act="strukShare">Kirim struk ke aplikasi printer</button>` : ''}
+      ${isIOS && !canBle() ? '<div class="note ok">Pilih OpenLabel di menu Bagikan, atau simpan gambarnya lalu buka dari OpenLabel. Mau langsung cetak tanpa pindah aplikasi? Buka Toko KIKI di browser <a href="https://apps.apple.com/app/id1492822055" target="_blank" rel="noopener" style="color:inherit;text-decoration:underline">Bluefy</a>.</div>' : ''}
       ${canStruk && !isIOS ? `<button class="btn ${isAndroid ? '' : 'pri'}" style="width:100%" data-act="struk">${isAndroid ? 'Cetak langsung tanpa aplikasi' : 'Cetak struk (printer Bluetooth)'}</button>
       <button class="lnk" style="align-self:center" data-act="strukGanti">Ganti printer struk</button>` : ''}
     </div>
@@ -636,6 +637,47 @@ async function cetakStruk(ganti) {
 /* ---- iPhone: Web Bluetooth (BLE) lewat browser Bluefy. RPP02N: layanan 18F0, tulis ke 2AF1 ---- */
 const BLE_CETAK = [['000018f0-0000-1000-8000-00805f9b34fb', '00002af1-0000-1000-8000-00805f9b34fb'],
   ['e7810a71-73ae-499d-8c15-faa9aef0c3f2', 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f']];
+/* ---- gambar struk 58 mm untuk aplikasi printer (OpenLabel dll.) lewat menu Bagikan ---- */
+function canShareImg() { try { return !!navigator.canShare && navigator.canShare({ files: [new File(['x'], 'x.png', { type: 'image/png' })] }); } catch (e) { return false; } }
+/** Menggambar perintah ESC/POS yang sama dengan struk asli: 32 huruf per baris, lebar 768 px (2x 384 titik). */
+function strukCanvas(n) {
+  const b = strukBytes(n), CW = 24, LH = 58, baris = [];
+  let cur = '', al = 0, bo = 0, ta = 0;
+  for (let i = 0; i < b.length; i++) {
+    if (b[i] === 0x1b && b[i + 1] === 0x40) i += 1;
+    else if (b[i] === 0x1b || b[i] === 0x1d) {
+      const k = b[i + 1], v = b[i + 2];
+      if (k === 0x61) al = v; else if (k === 0x45) bo = v; else if (k === 0x21) ta = v;
+      i += 2;
+    } else if (b[i] === 10) { baris.push({ t: cur, al, bo, ta }); cur = ''; }
+    else cur += String.fromCharCode(b[i]);
+  }
+  const c = document.createElement('canvas');
+  c.width = CW * STRUK_W; c.height = 40 + baris.reduce((a, l) => a + LH * (l.ta ? 2 : 1), 0) + 40;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#000'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  let y = 40;
+  baris.forEach(l => {
+    const sy = l.ta ? 2 : 1, kiri = l.al ? Math.floor((STRUK_W - l.t.length) / 2) : 0;
+    if (/^-{32}$/.test(l.t)) x.fillRect(0, y + LH / 2 - 2, c.width, 3);
+    else {
+      x.save(); x.translate(0, y); x.scale(1, sy);
+      x.font = (l.bo ? 'bold' : '600') + ' 39px Menlo, "Courier New", monospace';
+      [...l.t].forEach((h, k) => x.fillText(h, (kiri + k + .5) * CW, LH / 2));
+      x.restore();
+    }
+    y += LH * sy;
+  });
+  return c;
+}
+async function bagikanStruk() {
+  try {
+    const bin = atob(strukCanvas(S.nota).toDataURL('image/png').split(',')[1]);
+    const file = new File([Uint8Array.from(bin, h => h.charCodeAt(0))], `Struk-${S.nota.no}.png`, { type: 'image/png' });
+    await navigator.share({ files: [file] });
+  } catch (e) { if (!e || e.name !== 'AbortError') toast('Gagal membuka menu Bagikan', 'err'); }
+}
 let bleDev = null;
 async function bleSaluran(server) {
   for (const [sv, ch] of BLE_CETAK) {
@@ -1064,6 +1106,7 @@ document.addEventListener('click', e => {
     case 'notaWa': window.open('https://wa.me/?text=' + encodeURIComponent(notaText(S.nota)), '_blank'); break;
     case 'notaPdf': notaPdf(); break;
     case 'strukRawbt': window.location.href = rawbtUrl(S.nota); break;
+    case 'strukShare': bagikanStruk(); break;
     case 'strukBle': cetakBle(false); break;
     case 'strukBleGanti': cetakBle(true); break;
     case 'struk': cetakStruk(false); break;
