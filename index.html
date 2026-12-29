@@ -220,11 +220,13 @@ const S = {
 // Admin: hanya catat pesanan & cetak. Modal, stok, laba memang tidak dikirim server.
 const isAdmin = () => !!(S.user && S.user.peran === 'admin');
 const byId = id => S.products.find(p => p.id === id);
-const hasGrosir = p => p.grosir > 0 && p.minGrosir > 0;
-const priceFor = (p, qty) => hasGrosir(p) && qty >= p.minGrosir ? p.grosir : p.jual;
-// Modal ikut harga: kena harga grosir → pakai modal grosir (kosong = modal biasa).
-const modalGrosir = p => Number(p.modalGrosir) > 0 ? Number(p.modalGrosir) : Number(p.modal) || 0;
-const costFor = (p, qty) => hasGrosir(p) && qty >= p.minGrosir ? modalGrosir(p) : p.modal;
+// Harga & modal GROSIR disimpan per 1 grosir = 12 lusin (atau 12 pack / 12 box). Di pesanan selalu dihitung per satuan.
+const GROSIR = 12;
+const num = v => Number(v) || 0;
+const hasGrosir = p => num(p.grosir) > 0;
+/** Harga per satuan: 12 ke atas → harga grosir ÷ 12; di bawahnya harga jual (kosong → harga grosir ÷ 12). */
+const priceFor = (p, qty) => hasGrosir(p) && (qty >= GROSIR || !(num(p.jual) > 0)) ? num(p.grosir) / GROSIR : num(p.jual);
+const costFor = (p, qty) => num(p.modalGrosir) > 0 && ((hasGrosir(p) && qty >= GROSIR) || !(num(p.modal) > 0)) ? num(p.modalGrosir) / GROSIR : num(p.modal);
 // Satuan jual per barang. Data lama tanpa satuan = lusin.
 const UNITS = [['lusin', 'Lusin'], ['pack', 'Pack'], ['box', 'Box']];
 const unit = o => o && (o.satuan === 'pack' || o.satuan === 'box') ? o.satuan : 'lusin';
@@ -395,7 +397,7 @@ function renderKGrid() {
       <div class="ph" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ICON_IMG}</div>
       ${q ? `<span class="badge">${qn(q)} ${usat(p)}</span>` : ''}
       <div class="pi"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-        <div class="prow"><div><div class="pr">${rp(p.jual)}</div>${hasGrosir(p) ? `<div class="st" style="color:var(--ok);font-weight:700">Grosir ${rpn(p.grosir)} ≥${qn(p.minGrosir)}</div>` : ''}<div class="st ${low ? 'low' : ''}">${isAdmin() ? 'per ' + unit(p) : p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' ' + usat(p)}</div>${unit(p) !== 'lusin' ? `<div class="st">Isi ${qn(p.isi)} pcs/${usat(p)}</div>` : ''}</div>
+        <div class="prow"><div><div class="pr">${rp(priceFor(p, 1))}</div>${hasGrosir(p) ? `<div class="st" style="color:var(--ok);font-weight:700">Grosir ${rpn(p.grosir)}/${GROSIR} ${usat(p)}</div>` : ''}<div class="st ${low ? 'low' : ''}">${isAdmin() ? 'per ' + unit(p) : p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' ' + usat(p)}</div>${unit(p) !== 'lusin' ? `<div class="st">Isi ${qn(p.isi)} pcs/${usat(p)}</div>` : ''}</div>
         <span class="plus" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span></div>
       </div></button>`;
   }).join('');
@@ -415,11 +417,11 @@ function cleanCart() {
   saveCart();
 }
 function cartLines() {
-  return Object.keys(S.cart).map(id => { const p = byId(id); if (!p) return null; const qty = S.cart[id], harga = priceFor(p, qty); return { p, qty, harga, grosir: harga !== p.jual, sub: qty * harga }; }).filter(Boolean);
+  return Object.keys(S.cart).map(id => { const p = byId(id); if (!p) return null; const qty = S.cart[id], harga = priceFor(p, qty); return { p, qty, harga, grosir: hasGrosir(p) && qty >= GROSIR, sub: Math.round(qty * harga) }; }).filter(Boolean);
 }
 function cartTotals() {
   const ls = cartLines();
-  return { n: ls.length, jumlah: unitText(ls.map(l => ({ satuan: l.p.satuan, qty: l.qty }))), total: ls.reduce((a, l) => a + l.sub, 0), laba: ls.reduce((a, l) => a + l.qty * (l.harga - costFor(l.p, l.qty)), 0) };
+  return { n: ls.length, jumlah: unitText(ls.map(l => ({ satuan: l.p.satuan, qty: l.qty }))), total: ls.reduce((a, l) => a + l.sub, 0), laba: ls.reduce((a, l) => a + l.sub - l.qty * costFor(l.p, l.qty), 0) };
 }
 function renderCartBar() {
   const t = cartTotals();
@@ -444,7 +446,7 @@ function renderCart() {
         ${ls.length ? ls.map(l => `<div class="citem">
           <div class="thumb" style="width:48px;height:48px;border-radius:10px;background:${pastel(l.p.sku)}">${l.p.foto ? `<img src="${imgUrl(l.p.foto)}" alt="">` : ''}</div>
           <div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;line-height:1.25">${esc(l.p.nama)}</div>
-            <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/${usat(l.p)}${l.grosir ? ' <span class="tag wa">GROSIR</span>' : hasGrosir(l.p) ? ` · grosir mulai ${qn(l.p.minGrosir)} ${usat(l.p)}` : ''}</div>
+            <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/${usat(l.p)}${l.grosir ? ' <span class="tag wa">GROSIR</span>' : hasGrosir(l.p) ? ` · grosir mulai ${GROSIR} ${usat(l.p)}` : ''}</div>
             <div style="font-size:14px;font-weight:800;color:var(--p);margin-top:2px">${rp(l.sub)}</div>
             ${l.qty > l.p.stok ? `<div class="warn">Stok tinggal ${qn(l.p.stok)} ${usat(l.p)}</div>` : ''}</div>
           <div class="stepper"><button data-act="dec" data-id="${esc(l.p.id)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.p.id)}" aria-label="Jumlah ${unit(l.p)}"><button data-act="inc" data-id="${esc(l.p.id)}" aria-label="Tambah">+</button></div>
@@ -764,8 +766,8 @@ function barangList() {
     sku: (a, b) => a.sku.localeCompare(b.sku, 'id', { numeric: true }),
     baru: (a, b) => (b.dibuat || 0) - (a.dibuat || 0),
     sedikit: (a, b) => a.stok - b.stok,
-    nilai: (a, b) => b.stok * b.modal - a.stok * a.modal,
-    laba: (a, b) => (b.jual - b.modal) - (a.jual - a.modal)
+    nilai: (a, b) => b.stok * costFor(b, 1) - a.stok * costFor(a, 1),
+    laba: (a, b) => (priceFor(b, 1) - costFor(b, 1)) - (priceFor(a, 1) - costFor(a, 1))
   }[S.sort];
   return l.sort(cmp);
 }
@@ -790,7 +792,7 @@ function renderBarang() {
 }
 function renderBList() {
   const all = S.products, lowN = all.filter(p => p.stok <= p.batas).length;
-  const nilai = all.reduce((a, p) => a + Math.max(0, p.stok) * p.modal, 0);
+  const nilai = all.reduce((a, p) => a + Math.max(0, p.stok) * costFor(p, 1), 0);
   $('#bSum').textContent = `${all.length} barang · ${lowN} menipis · nilai ${rp(nilai)}`;
   $('#bSort').value = S.sort;
   const lb = $('#bLow'); lb.classList.toggle('on', S.lowOnly); lb.style.color = S.lowOnly ? '#fff' : 'var(--wa)';
@@ -801,7 +803,7 @@ function renderBList() {
       <button data-act="editProduct" data-id="${esc(p.id)}" style="flex:1;min-width:0;display:flex;gap:12px;align-items:center;border:0;background:transparent;padding:0;text-align:left">
         <div class="thumb" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ''}</div>
         <div style="flex:1;min-width:0"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(p.jual)}${hasGrosir(p) ? ` · Grosir ${rp(p.grosir)} ≥${qn(p.minGrosir)} ${usat(p)}` : ''} ${unit(p) !== 'lusin' ? `· Isi ${qn(p.isi)} pcs/${usat(p)} ` : ''}· <span style="color:var(--ok);font-weight:700">Laba ${rp(p.jual - p.modal)}${hasGrosir(p) ? ` · grosir ${rp(p.grosir - modalGrosir(p))}` : ''}</span></div></div>
+          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(priceFor(p, 1))}/${usat(p)}${hasGrosir(p) ? ` · Grosir ${rp(p.grosir)}/${GROSIR} ${usat(p)}` : ''} ${unit(p) !== 'lusin' ? `· Isi ${qn(p.isi)} pcs/${usat(p)} ` : ''}· <span style="color:var(--ok);font-weight:700">Laba ${rp(priceFor(p, 1) - costFor(p, 1))}${hasGrosir(p) ? ` · grosir ${rp(p.grosir - GROSIR * costFor(p, GROSIR))}` : ''}</span></div></div>
       </button>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="pill ${low ? 'low' : ''}">${qn(p.stok)} ${usat(p)}</span>
@@ -812,8 +814,8 @@ function renderBList() {
 
 /* ================= FORM BARANG ================= */
 function openForm(p) {
-  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), satuan: unit(p), satuanLama: unit(p), isi: p.isi, modal: p.modal, jual: p.jual, grosir: p.grosir || '', modalGrosir: p.modalGrosir || '', minGrosir: p.minGrosir || '', batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
-    : { id: '', sku: '', nama: '', kategori: '', importir: [], satuan: 'lusin', isi: 12, modal: '', jual: '', grosir: '', modalGrosir: '', minGrosir: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
+  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), satuan: unit(p), satuanLama: unit(p), isi: p.isi, modal: p.modal, jual: p.jual, grosir: p.grosir || '', modalGrosir: p.modalGrosir || '', batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
+    : { id: '', sku: '', nama: '', kategori: '', importir: [], satuan: 'lusin', isi: 12, modal: '', jual: '', grosir: '', modalGrosir: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
   $('#formOv').innerHTML = '';
   $('#formOv').classList.remove('hide');
   renderForm();
@@ -846,10 +848,10 @@ function renderForm() {
         <label class="f">Jual / ${u} (Rp)<input id="fJual" type="number" inputmode="numeric" value="${esc(f.jual)}"></label>
       </div>
       <div class="two">
-        <label class="f">Modal grosir / ${u} (Rp)<input id="fModalGrosir" type="number" inputmode="numeric" value="${esc(f.modalGrosir)}" placeholder="kosong = modal biasa"></label>
-        <label class="f">Jual grosir / ${u} (Rp)<input id="fGrosir" type="number" inputmode="numeric" value="${esc(f.grosir)}" placeholder="kosong = tidak ada"></label>
+        <label class="f">Modal grosir / ${GROSIR} ${u} (Rp)<input id="fModalGrosir" type="number" inputmode="numeric" value="${esc(f.modalGrosir)}" placeholder="kosong = modal biasa"></label>
+        <label class="f">Jual grosir / ${GROSIR} ${u} (Rp)<input id="fGrosir" type="number" inputmode="numeric" value="${esc(f.grosir)}" placeholder="kosong = tidak ada"></label>
       </div>
-      <label class="f">Grosir mulai (${u})<input id="fMinGrosir" type="number" inputmode="decimal" value="${esc(f.minGrosir)}" placeholder="mis. 10"></label>
+      <div class="mu" style="font-weight:500;font-size:12px;margin-top:-4px" id="fPerSat"></div>
       <div class="note ok" id="fLaba"></div>
       <div class="two">
         ${isNew ? `<label class="f">Stok awal (${u})<input id="fStok" type="number" inputmode="decimal" value="${esc(f.stokAwal)}"></label>`
@@ -863,7 +865,7 @@ function renderForm() {
     <div class="ovf" style="display:flex;gap:10px"><button class="btn" style="flex:1" data-act="closeForm">Batal</button><button class="btn pri" style="flex:2" data-act="saveProduct">Simpan</button></div>
   </div>`;
   const bind = (id, key) => { const i = $(id); if (i) i.addEventListener('input', () => { f[key] = i.value; if (key === 'modal' || key === 'jual' || key === 'grosir' || key === 'modalGrosir') updLaba(); }); };
-  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual'); bind('#fGrosir', 'grosir'); bind('#fModalGrosir', 'modalGrosir'); bind('#fMinGrosir', 'minGrosir');
+  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual'); bind('#fGrosir', 'grosir'); bind('#fModalGrosir', 'modalGrosir');
   bind('#fStok', 'stokAwal'); bind('#fBatas', 'batas'); bind('#fCatatan', 'catatan');
   updLaba();
   $('#formOv .ovb').scrollTop = top;
@@ -873,10 +875,11 @@ function renderForm() {
   });
 }
 function updLaba() {
-  const f = S.form, l = (Number(f.jual) || 0) - (Number(f.modal) || 0);
+  const f = S.form, l = priceFor(f, 1) - costFor(f, 1);
   const el = $('#fLaba'); if (!el) return;
-  const g = Number(f.grosir) || 0, lg = g - modalGrosir(f);
-  el.textContent = 'Laba per ' + f.satuan + ': ' + rp(l) + (g > 0 ? ' · grosir ' + rp(lg) : '');
+  const g = num(f.grosir), lg = g - GROSIR * costFor(f, GROSIR);
+  el.textContent = 'Laba per ' + f.satuan + ': ' + rp(l) + (g > 0 ? ` · per grosir (${GROSIR} ${f.satuan}): ` + rp(lg) : '');
+  $('#fPerSat').textContent = `1 grosir = ${GROSIR} ${f.satuan}.` + (g > 0 ? ` Jatuhnya ${rp(g / GROSIR)} per ${f.satuan}, dipakai kalau beli ${GROSIR} ${f.satuan} ke atas` + (num(f.jual) > 0 ? '.' : ` atau harga jual per ${f.satuan} kosong.`) : '');
   el.className = 'note ' + (l < 0 || (g > 0 && lg < 0) ? 'w' : 'ok');
 }
 function resizeImage(file, max) {
@@ -897,12 +900,10 @@ async function saveProduct() {
   const f = S.form;
   if (!String(f.nama).trim()) return toast('Nama barang wajib diisi', 'err');
   if (!String(f.sku).trim()) return toast('SKU wajib diisi', 'err');
-  if (Number(f.modalGrosir) > 0 && !(Number(f.grosir) > 0)) return toast('Isi "Jual grosir" juga', 'err');
-  if (Number(f.grosir) > 0 && !(Number(f.minGrosir) > 0)) return toast(`Isi "Grosir mulai" (${f.satuan})`, 'err');
   if (!(Number(f.isi) > 0)) return toast(`Isi per ${f.satuan} (pcs) wajib diisi`, 'err');
   const p = await guard('Menyimpan barang…', () => run('saveProduct', {
     id: f.id, sku: f.sku, nama: f.nama, kategori: f.kategori, importir: f.importir, satuan: f.satuan, isi: f.isi,
-    modal: f.modal, jual: f.jual, grosir: f.grosir, modalGrosir: f.modalGrosir, minGrosir: f.minGrosir, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
+    modal: f.modal, jual: f.jual, grosir: f.grosir, modalGrosir: f.modalGrosir, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
     fotoData: f.fotoData, hapusFoto: f.hapusFoto
   }));
   if (!p) return;
@@ -1177,7 +1178,7 @@ document.addEventListener('click', e => {
 $('#stockBs').addEventListener('click', e => { if (e.target.id === 'stockBs') closeStock(); });
 
 /* Naikkan VERSI tiap kali tampilan diubah: HP yang masih menyimpan versi lama akan memuat ulang sendiri. */
-const VERSI = 2026122902;
+const VERSI = 2026122903;
 let cekTerakhir = 0;
 async function cekVersi() {
   if (Date.now() - cekTerakhir < 60000) return;
