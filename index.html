@@ -888,8 +888,8 @@ function renderForm() {
       ${Object.keys(KEMASAN).filter(k => KEMASAN[k].nama !== u).map(k => { const m = KEMASAN[k]; return `<div class="kem"><b>Dijual per ${m.nama} juga? <span class="mu" style="font-weight:500">(opsional)</span></b>
         <label class="f">Isi 1 ${m.nama} (pcs)<input id="f_${m.isi}" type="number" inputmode="numeric" value="${esc(f[m.isi])}" placeholder="kosong = tidak dijual per ${m.nama}"></label>
         <div class="two">
-          <label class="f">Modal / ${m.nama} (Rp)<input id="f_${m.modal}" type="number" inputmode="numeric" value="${esc(f[m.modal])}" placeholder="kosong = otomatis"></label>
-          <label class="f">Jual / ${m.nama} (Rp)<input id="f_${m.jual}" type="number" inputmode="numeric" value="${esc(f[m.jual])}" placeholder="kosong = otomatis"></label>
+          <label class="f">Modal / ${m.nama} (Rp)<input id="f_${m.modal}" type="number" inputmode="numeric" value="${esc(f[m.modal])}" placeholder="otomatis"></label>
+          <label class="f">Jual / ${m.nama} (Rp)<input id="f_${m.jual}" type="number" inputmode="numeric" value="${esc(f[m.jual])}" placeholder="otomatis"></label>
         </div>
         <div class="mu" style="font-weight:500;font-size:12px" id="fInfo_${k}"></div></div>`; }).join('')}
       <div class="note ok" id="fLaba"></div>
