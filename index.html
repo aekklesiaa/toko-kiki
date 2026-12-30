@@ -40,7 +40,8 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:70
 .chip .x{border:0;background:transparent;color:var(--mu);font-size:16px;padding:0 2px;line-height:1}
 .seg{display:flex;background:#EDE5E9;border-radius:12px;padding:4px;gap:2px}
 .seg button{flex:1;min-height:38px;border:0;background:transparent;border-radius:9px;font-size:14px;font-weight:700;color:var(--mu)}
-.cper{flex:0 0 100%;display:flex;align-items:center;gap:8px}.cper .stepper{margin-left:auto}.seg.per{display:inline-flex;padding:3px}.seg.per button{min-height:32px;padding:0 12px;font-size:12.5px;flex:none}
+.kem{border:1px solid var(--bd2);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;background:#fff}
+.cper{flex:0 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.cper .stepper{margin-left:auto}.seg.per{display:inline-flex;padding:3px}.seg.per button{min-height:32px;padding:0 12px;font-size:12.5px;flex:none}
 .seg button.on{background:#fff;color:var(--tx);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:2px 16px 16px}
 @media(min-width:520px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -223,7 +224,7 @@ const S = {
 const isAdmin = () => !!(S.user && S.user.peran === 'admin');
 const byId = id => S.products.find(p => p.id === id);
 // Harga & modal GROSIR disimpan per 1 grosir = 12 lusin (atau 12 pack / 12 box).
-// Di keranjang tiap barang dipilih: per lusin atau per grosir. Kunci keranjang: "id" = per lusin, "id#g" = per grosir.
+// Di keranjang tiap barang dipilih: per lusin, per grosir, per pack, atau per box. Kunci keranjang: "id" = lusin, "id#g" = grosir, "id#p" = pack, "id#b" = box.
 const GROSIR = 12;
 const num = v => Number(v) || 0;
 const hasGrosir = p => num(p.grosir) > 0;
@@ -232,9 +233,18 @@ const priceFor = p => num(p.jual) > 0 ? num(p.jual) : num(p.grosir) / GROSIR;
 const costFor = p => num(p.modal) > 0 ? num(p.modal) : num(p.modalGrosir) / GROSIR;
 /** Modal 1 grosir; kalau kosong, 12 × modal per lusin. */
 const costGrosir = p => num(p.modalGrosir) > 0 ? num(p.modalGrosir) : num(p.modal) * GROSIR;
-const keyId = k => k.split('#')[0], keyG = k => k.endsWith('#g');
+// Pack & box: isinya beda tiap barang (pcs). Harga/modalnya kosong → dihitung dari harga per lusin.
+const KEMASAN = { p: { nama: 'pack', Nama: 'Pack', isi: 'isiPack', jual: 'jualPack', modal: 'modalPack' }, b: { nama: 'box', Nama: 'Box', isi: 'isiBox', jual: 'jualBox', modal: 'modalBox' } };
+const adaKemasan = (p, k) => num(p[KEMASAN[k].isi]) > 0 && unit(p) !== KEMASAN[k].nama;
+const kemFaktor = (p, k) => num(p[KEMASAN[k].isi]) / (num(p.isi) || 12); // 1 pack/box = sekian lusin
+const priceKem = (p, k) => num(p[KEMASAN[k].jual]) > 0 ? num(p[KEMASAN[k].jual]) : priceFor(p) * kemFaktor(p, k);
+const costKem = (p, k) => num(p[KEMASAN[k].modal]) > 0 ? num(p[KEMASAN[k].modal]) : costFor(p) * kemFaktor(p, k);
+const kemasanAda = p => Object.keys(KEMASAN).filter(k => adaKemasan(p, k));
+const keyId = k => k.split('#')[0], keyPer = k => k.split('#')[1] || '';
+const faktor = (p, per) => per === 'g' ? GROSIR : KEMASAN[per] ? kemFaktor(p, per) : 1;
+const bisaPer = (p, per) => per === 'g' ? hasGrosir(p) : KEMASAN[per] ? adaKemasan(p, per) : true;
 /** Stok (dalam lusin) yang terpakai keranjang untuk satu barang; `kecuali` = kunci yang tidak dihitung. */
-const terpakai = (id, kecuali) => Object.keys(S.cart).reduce((a, k) => a + (keyId(k) === id && k !== kecuali ? S.cart[k] * (keyG(k) ? GROSIR : 1) : 0), 0);
+const terpakai = (id, kecuali) => { const p = byId(id); return r2(Object.keys(S.cart).reduce((a, k) => a + (keyId(k) === id && k !== kecuali ? S.cart[k] * faktor(p, keyPer(k)) : 0), 0)); };
 // Satuan jual per barang. Data lama tanpa satuan = lusin.
 const UNITS = [['lusin', 'Lusin'], ['pack', 'Pack'], ['box', 'Box']];
 const unit = o => o && ['pack', 'box', 'grosir'].includes(o.satuan) ? o.satuan : 'lusin'; // 'grosir' hanya di baris nota
@@ -400,12 +410,12 @@ function renderKGrid() {
   if (!S.products.length) { $('#kGrid').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Belum ada barang</b>${isAdmin() ? 'Minta pemilik menambah barang.' : 'Tambah barang dulu di menu Barang.'}</div>`; return; }
   if (!list.length) { $('#kGrid').innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Tidak ketemu</b>Coba kata lain atau kategori Semua.</div>`; return; }
   $('#kGrid').innerHTML = list.map(p => {
-    const q = S.cart[p.id] || 0, qg = S.cart[p.id + '#g'] || 0, low = p.stok <= p.batas;
-    return `<button class="pcard ${q || qg ? 'on' : ''}" data-act="add" data-id="${esc(p.id)}" ${p.stok <= 0 ? 'disabled' : ''}>
+    const q = S.cart[p.id] || 0, qg = S.cart[p.id + '#g'] || 0, qb = S.cart[p.id + '#b'] || 0, qp = S.cart[p.id + '#p'] || 0, low = p.stok <= p.batas;
+    return `<button class="pcard ${q || qg || qb || qp ? 'on' : ''}" data-act="add" data-id="${esc(p.id)}" ${p.stok <= 0 ? 'disabled' : ''}>
       <div class="ph" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ICON_IMG}</div>
-      ${q || qg ? `<span class="badge">${[qg ? qn(qg) + ' grosir' : '', q ? qn(q) + ' ' + usat(p) : ''].filter(Boolean).join(' + ')}</span>` : ''}
+      ${q || qg || qb || qp ? `<span class="badge">${[qg ? qn(qg) + ' grosir' : '', qb ? qn(qb) + ' box' : '', qp ? qn(qp) + ' pack' : '', q ? qn(q) + ' ' + usat(p) : ''].filter(Boolean).join(' + ')}</span>` : ''}
       <div class="pi"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-        <div class="prow"><div><div class="pr">${rp(priceFor(p))}</div>${hasGrosir(p) ? `<div class="st" style="color:var(--ok);font-weight:700">Grosir ${rpn(p.grosir)}/${GROSIR} ${usat(p)}</div>` : ''}<div class="st ${low ? 'low' : ''}">${isAdmin() ? 'per ' + unit(p) : p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' ' + usat(p)}</div>${unit(p) !== 'lusin' ? `<div class="st">Isi ${qn(p.isi)} pcs/${usat(p)}</div>` : ''}</div>
+        <div class="prow"><div><div class="pr">${rp(priceFor(p))}</div>${hasGrosir(p) ? `<div class="st" style="color:var(--ok);font-weight:700">Grosir ${rpn(p.grosir)}/${GROSIR} ${usat(p)}</div>` : ''}${kemasanAda(p).map(k => `<div class="st" style="color:var(--ok);font-weight:700">${KEMASAN[k].Nama} ${rpn(priceKem(p, k))}/${qn(p[KEMASAN[k].isi])} pcs</div>`).join('')}<div class="st ${low ? 'low' : ''}">${isAdmin() ? 'per ' + unit(p) : p.stok <= 0 ? 'Stok habis' : 'Stok ' + qn(p.stok) + ' ' + usat(p)}</div>${unit(p) !== 'lusin' ? `<div class="st">Isi ${qn(p.isi)} pcs/${usat(p)}</div>` : ''}</div>
         <span class="plus" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span></div>
       </div></button>`;
   }).join('');
@@ -421,14 +431,16 @@ function addToCart(id, n = 1) {
 }
 function saveCart() { store.set('cart', S.cart); }
 function cleanCart() {
-  Object.keys(S.cart).forEach(id => { const p = byId(keyId(id)); if (!p || !(S.cart[id] > 0) || (keyG(id) && !hasGrosir(p))) delete S.cart[id]; });
+  Object.keys(S.cart).forEach(id => { const p = byId(keyId(id)); if (!p || !(S.cart[id] > 0) || !bisaPer(p, keyPer(id))) delete S.cart[id]; });
   saveCart();
 }
 function cartLines() {
   return Object.keys(S.cart).map(key => {
     const p = byId(keyId(key)); if (!p) return null;
-    const g = keyG(key), qty = S.cart[key], harga = g ? num(p.grosir) : priceFor(p);
-    return { key, p, g, qty, satuan: g ? 'grosir' : unit(p), harga, sub: Math.round(qty * harga), modal: qty * (g ? costGrosir(p) : costFor(p)) };
+    const per = keyPer(key), qty = S.cart[key];
+    const harga = per === 'g' ? num(p.grosir) : KEMASAN[per] ? priceKem(p, per) : priceFor(p);
+    const modal = per === 'g' ? costGrosir(p) : KEMASAN[per] ? costKem(p, per) : costFor(p);
+    return { key, p, per, qty, satuan: per === 'g' ? 'grosir' : KEMASAN[per] ? KEMASAN[per].nama : unit(p), harga, sub: Math.round(qty * harga), modal: qty * modal };
   }).filter(Boolean);
 }
 function cartTotals() {
@@ -459,11 +471,11 @@ function renderCart() {
           <span class="nomor" aria-label="Barang nomor ${i + 1}">${i + 1}</span>
           <div class="thumb" style="width:48px;height:48px;border-radius:10px;background:${pastel(l.p.sku)}">${l.p.foto ? `<img src="${imgUrl(l.p.foto)}" alt="">` : ''}</div>
           <div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;line-height:1.25">${esc(l.p.nama)}</div>
-            <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/${usat(l)}</div>
+            <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/${usat(l)}${l.per ? ` (${qn(r2(faktor(l.p, l.per)))} ${usat(l.p)})` : ''}</div>
             <div style="font-size:14px;font-weight:800;color:var(--p);margin-top:2px">${rp(l.sub)}</div>
             ${terpakai(l.p.id) > l.p.stok ? `<div class="warn">Stok tinggal ${qn(l.p.stok)} ${usat(l.p)}</div>` : ''}</div>
-          ${hasGrosir(l.p) ? `<div class="cper"><div class="seg per"><button class="${l.g ? '' : 'on'}" aria-pressed="${!l.g}" data-act="per" data-id="${esc(l.key)}" data-v="l">${UNITS.find(u => u[0] === unit(l.p))[1]}</button><button class="${l.g ? 'on' : ''}" aria-pressed="${l.g}" data-act="per" data-id="${esc(l.key)}" data-v="g">Grosir</button></div>${l.g ? `<span class="sku">= ${qn(l.qty * GROSIR)} ${usat(l.p)}</span>` : ''}` : ''}
-          <div class="stepper"><button data-act="dec" data-id="${esc(l.key)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.key)}" aria-label="Jumlah ${l.satuan}"><button data-act="inc" data-id="${esc(l.key)}" aria-label="Tambah">+</button></div>${hasGrosir(l.p) ? '</div>' : ''}
+          ${hasGrosir(l.p) || kemasanAda(l.p).length ? `<div class="cper"><div class="seg per">${[['', UNITS.find(u => u[0] === unit(l.p))[1]], ['g', 'Grosir'], ['p', 'Pack'], ['b', 'Box']].filter(x => bisaPer(l.p, x[0])).map(x => `<button class="${l.per === x[0] ? 'on' : ''}" aria-pressed="${l.per === x[0]}" data-act="per" data-id="${esc(l.key)}" data-v="${x[0]}">${x[1]}</button>`).join('')}</div>` : ''}
+          <div class="stepper"><button data-act="dec" data-id="${esc(l.key)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.key)}" aria-label="Jumlah ${l.satuan}"><button data-act="inc" data-id="${esc(l.key)}" aria-label="Tambah">+</button></div>${hasGrosir(l.p) || kemasanAda(l.p).length ? '</div>' : ''}
         </div>`).join('') : '<div class="empty"><b>Keranjang kosong</b>Ketik SKU di kasir lalu tekan Enter, atau klik foto barang.</div>'}
         <button class="lnk" style="display:block;padding:13px 14px" data-act="closeCart">+ Tambah barang lagi</button>
       </div>
@@ -485,17 +497,17 @@ function renderCart() {
     saveCart(); renderCart();
   }));
 }
-/** Ganti hitungan satu baris: per lusin <-> per grosir, urutan barang tetap. */
-function setPer(key, g) {
-  if (!(key in S.cart) || keyG(key) === g) return;
-  const baru = keyId(key) + (g ? '#g' : ''), qty = r2(S.cart[key] + (S.cart[baru] || 0)), c = {};
+/** Ganti hitungan satu baris: per lusin / grosir / box, urutan barang tetap. */
+function setPer(key, per) {
+  if (!(key in S.cart) || keyPer(key) === per) return;
+  const baru = keyId(key) + (per ? '#' + per : ''), qty = r2(S.cart[key] + (S.cart[baru] || 0)), c = {};
   Object.keys(S.cart).forEach(k => { if (k === key) c[baru] = qty; else if (k !== baru) c[k] = S.cart[k]; });
   S.cart = c; saveCart(); renderCart();
 }
 function stepCart(id, d) {
   const p = byId(keyId(id)); if (!p) return;
   const v = r2((S.cart[id] || 0) + d);
-  if (d > 0 && terpakai(p.id, id) + v * (keyG(id) ? GROSIR : 1) > p.stok) return toast(`Stok ${p.nama} tinggal ${qn(p.stok)} ${usat(p)}`, 'err');
+  if (d > 0 && r2(terpakai(p.id, id) + v * faktor(p, keyPer(id))) > p.stok) return toast(`Stok ${p.nama} tinggal ${qn(p.stok)} ${usat(p)}`, 'err');
   if (v > 0) S.cart[id] = v; else delete S.cart[id];
   saveCart(); renderCart();
 }
@@ -506,7 +518,7 @@ async function saveNota() {
   const res = await guard('Menyimpan nota…', () => run('createNota', {
     sumber: S.sumber, pembeli: S.pembeli, catatan: S.catatan,
     waktu: S.tanggal ? new Date(S.tanggal + 'T12:00:00').getTime() : null,
-    items: ls.map(l => ({ id: l.p.id, qty: l.qty, satuan: unit(l.p), per: l.g ? 'grosir' : '' }))
+    items: ls.map(l => ({ id: l.p.id, qty: l.qty, satuan: unit(l.p), per: l.per === 'g' ? 'grosir' : KEMASAN[l.per] ? KEMASAN[l.per].nama : '' }))
   }));
   if (!res) return;
   mergeProducts(res.products);
@@ -824,7 +836,7 @@ function renderBList() {
       <button data-act="editProduct" data-id="${esc(p.id)}" style="flex:1;min-width:0;display:flex;gap:12px;align-items:center;border:0;background:transparent;padding:0;text-align:left">
         <div class="thumb" style="background:${pastel(p.sku)}">${p.foto ? `<img loading="lazy" src="${imgUrl(p.foto)}" alt="">` : ''}</div>
         <div style="flex:1;min-width:0"><div class="sku">${esc(p.sku)}</div><div class="nm">${esc(p.nama)}</div>
-          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(priceFor(p))}/${usat(p)}${hasGrosir(p) ? ` · Grosir ${rp(p.grosir)}/${GROSIR} ${usat(p)}` : ''} ${unit(p) !== 'lusin' ? `· Isi ${qn(p.isi)} pcs/${usat(p)} ` : ''}· <span style="color:var(--ok);font-weight:700">Laba ${rp(priceFor(p) - costFor(p))}${hasGrosir(p) ? ` · grosir ${rp(p.grosir - costGrosir(p))}` : ''}</span></div></div>
+          <div style="font-size:12px;margin-top:3px" class="mu">Jual ${rp(priceFor(p))}/${usat(p)}${hasGrosir(p) ? ` · Grosir ${rp(p.grosir)}/${GROSIR} ${usat(p)}` : ''}${kemasanAda(p).map(k => ` · ${KEMASAN[k].Nama} ${rp(priceKem(p, k))}/${qn(p[KEMASAN[k].isi])} pcs`).join('')} ${unit(p) !== 'lusin' ? `· Isi ${qn(p.isi)} pcs/${usat(p)} ` : ''}· <span style="color:var(--ok);font-weight:700">Laba ${rp(priceFor(p) - costFor(p))}${hasGrosir(p) ? ` · grosir ${rp(p.grosir - costGrosir(p))}` : ''}</span></div></div>
       </button>
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
         <span class="pill ${low ? 'low' : ''}">${qn(p.stok)} ${usat(p)}</span>
@@ -835,8 +847,8 @@ function renderBList() {
 
 /* ================= FORM BARANG ================= */
 function openForm(p) {
-  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), satuan: unit(p), satuanLama: unit(p), isi: p.isi, modal: p.modal, jual: p.jual, grosir: p.grosir || '', modalGrosir: p.modalGrosir || '', batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
-    : { id: '', sku: '', nama: '', kategori: '', importir: [], satuan: 'lusin', isi: 12, modal: '', jual: '', grosir: '', modalGrosir: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
+  S.form = p ? { id: p.id, sku: p.sku, nama: p.nama, kategori: p.kategori, importir: p.importir.slice(), satuan: unit(p), satuanLama: unit(p), isi: p.isi, modal: p.modal, jual: p.jual, grosir: p.grosir || '', modalGrosir: p.modalGrosir || '', isiPack: p.isiPack || '', jualPack: p.jualPack || '', modalPack: p.modalPack || '', isiBox: p.isiBox || '', jualBox: p.jualBox || '', modalBox: p.modalBox || '', batas: p.batas, catatan: p.catatan, foto: p.foto, stok: p.stok, fotoData: null, hapusFoto: false }
+    : { id: '', sku: '', nama: '', kategori: '', importir: [], satuan: 'lusin', isi: 12, modal: '', jual: '', grosir: '', modalGrosir: '', isiPack: '', jualPack: '', modalPack: '', isiBox: '', jualBox: '', modalBox: '', stokAwal: '', batas: 10, catatan: '', foto: '', fotoData: null, hapusFoto: false };
   $('#formOv').innerHTML = '';
   $('#formOv').classList.remove('hide');
   renderForm();
@@ -873,6 +885,13 @@ function renderForm() {
         <label class="f">Jual grosir / ${GROSIR} ${u} (Rp)<input id="fGrosir" type="number" inputmode="numeric" value="${esc(f.grosir)}" placeholder="kosong = tidak ada"></label>
       </div>
       <div class="mu" style="font-weight:500;font-size:12px;margin-top:-4px" id="fPerSat"></div>
+      ${Object.keys(KEMASAN).filter(k => KEMASAN[k].nama !== u).map(k => { const m = KEMASAN[k]; return `<div class="kem"><b>Dijual per ${m.nama} juga? <span class="mu" style="font-weight:500">(opsional)</span></b>
+        <label class="f">Isi 1 ${m.nama} (pcs)<input id="f_${m.isi}" type="number" inputmode="numeric" value="${esc(f[m.isi])}" placeholder="kosong = tidak dijual per ${m.nama}"></label>
+        <div class="two">
+          <label class="f">Modal / ${m.nama} (Rp)<input id="f_${m.modal}" type="number" inputmode="numeric" value="${esc(f[m.modal])}" placeholder="kosong = otomatis"></label>
+          <label class="f">Jual / ${m.nama} (Rp)<input id="f_${m.jual}" type="number" inputmode="numeric" value="${esc(f[m.jual])}" placeholder="kosong = otomatis"></label>
+        </div>
+        <div class="mu" style="font-weight:500;font-size:12px" id="fInfo_${k}"></div></div>`; }).join('')}
       <div class="note ok" id="fLaba"></div>
       <div class="two">
         ${isNew ? `<label class="f">Stok awal (${u})<input id="fStok" type="number" inputmode="decimal" value="${esc(f.stokAwal)}"></label>`
@@ -885,8 +904,8 @@ function renderForm() {
     </div>
     <div class="ovf" style="display:flex;gap:10px"><button class="btn" style="flex:1" data-act="closeForm">Batal</button><button class="btn pri" style="flex:2" data-act="saveProduct">Simpan</button></div>
   </div>`;
-  const bind = (id, key) => { const i = $(id); if (i) i.addEventListener('input', () => { f[key] = i.value; if (key === 'modal' || key === 'jual' || key === 'grosir' || key === 'modalGrosir') updLaba(); }); };
-  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual'); bind('#fGrosir', 'grosir'); bind('#fModalGrosir', 'modalGrosir');
+  const bind = (id, key) => { const i = $(id); if (i) i.addEventListener('input', () => { f[key] = i.value; if (['modal', 'jual', 'grosir', 'modalGrosir', 'isi', 'isiPack', 'jualPack', 'modalPack', 'isiBox', 'jualBox', 'modalBox'].includes(key)) updLaba(); }); };
+  bind('#fNama', 'nama'); bind('#fSku', 'sku'); bind('#fIsi', 'isi'); bind('#fModal', 'modal'); bind('#fJual', 'jual'); bind('#fGrosir', 'grosir'); bind('#fModalGrosir', 'modalGrosir'); Object.values(KEMASAN).forEach(m => [m.isi, m.jual, m.modal].forEach(x => bind('#f_' + x, x)));
   bind('#fStok', 'stokAwal'); bind('#fBatas', 'batas'); bind('#fCatatan', 'catatan');
   updLaba();
   $('#formOv .ovb').scrollTop = top;
@@ -899,7 +918,8 @@ function updLaba() {
   const f = S.form, l = priceFor(f) - costFor(f);
   const el = $('#fLaba'); if (!el) return;
   const g = num(f.grosir), lg = g - costGrosir(f);
-  el.textContent = 'Laba per ' + f.satuan + ': ' + rp(l) + (g > 0 ? ` · per grosir (${GROSIR} ${f.satuan}): ` + rp(lg) : '');
+  el.textContent = 'Laba per ' + f.satuan + ': ' + rp(l) + (g > 0 ? ` · per grosir (${GROSIR} ${f.satuan}): ` + rp(lg) : '') + kemasanAda(f).map(k => ` · per ${KEMASAN[k].nama}: ` + rp(priceKem(f, k) - costKem(f, k))).join('');
+  Object.keys(KEMASAN).forEach(k => { const x = $('#fInfo_' + k), m = KEMASAN[k]; if (x) x.textContent = adaKemasan(f, k) ? `1 ${m.nama} = ${qn(r2(kemFaktor(f, k)))} ${f.satuan}. Harga jual per ${m.nama}: ${rp(priceKem(f, k))}.` : ''; });
   $('#fPerSat').textContent = `1 grosir = ${GROSIR} ${f.satuan}.` + (g > 0 ? ` Di keranjang bisa dipilih per ${f.satuan} atau per grosir.` + (num(f.jual) > 0 ? '' : ` Harga jual per ${f.satuan} kosong, jadi dipakai ${rp(g / GROSIR)}.`) : '');
   el.className = 'note ' + (l < 0 || (g > 0 && lg < 0) ? 'w' : 'ok');
 }
@@ -921,10 +941,12 @@ async function saveProduct() {
   const f = S.form;
   if (!String(f.nama).trim()) return toast('Nama barang wajib diisi', 'err');
   if (!String(f.sku).trim()) return toast('SKU wajib diisi', 'err');
+  const kurang = Object.values(KEMASAN).find(m => f.satuan !== m.nama && (num(f[m.jual]) > 0 || num(f[m.modal]) > 0) && !(num(f[m.isi]) > 0));
+  if (kurang) return toast(`Isi 1 ${kurang.nama} (pcs) belum diisi`, 'err');
   if (!(Number(f.isi) > 0)) return toast(`Isi per ${f.satuan} (pcs) wajib diisi`, 'err');
   const p = await guard('Menyimpan barang…', () => run('saveProduct', {
     id: f.id, sku: f.sku, nama: f.nama, kategori: f.kategori, importir: f.importir, satuan: f.satuan, isi: f.isi,
-    modal: f.modal, jual: f.jual, grosir: f.grosir, modalGrosir: f.modalGrosir, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
+    modal: f.modal, jual: f.jual, grosir: f.grosir, modalGrosir: f.modalGrosir, isiPack: f.isiPack, jualPack: f.jualPack, modalPack: f.modalPack, isiBox: f.isiBox, jualBox: f.jualBox, modalBox: f.modalBox, batas: f.batas, catatan: f.catatan, stokAwal: f.stokAwal,
     fotoData: f.fotoData, hapusFoto: f.hapusFoto
   }));
   if (!p) return;
@@ -936,7 +958,7 @@ async function delProduct() {
   if (!confirm(`Hapus "${f.nama}"? Riwayat dan nota lama tetap tersimpan.`)) return;
   const ok = await guard('Menghapus…', () => run('deleteProduct', { id: f.id }));
   if (!ok) return;
-  S.products = S.products.filter(p => p.id !== f.id); delete S.cart[f.id]; delete S.cart[f.id + '#g']; saveCart(); saveCache();
+  S.products = S.products.filter(p => p.id !== f.id); ['', '#g', '#p', '#b'].forEach(x => delete S.cart[f.id + x]); saveCart(); saveCache();
   closeForm(); render(); toast('Barang dihapus', 'ok');
 }
 
@@ -1149,7 +1171,7 @@ document.addEventListener('click', e => {
     case 'closeCart': closeCart(); break;
     case 'clearCart': if (confirm('Kosongkan keranjang?')) { S.cart = {}; saveCart(); closeCart(); } break;
     case 'sumber': S.sumber = v; store.set('sumber', v); renderCart(); break;
-    case 'per': setPer(id, v === 'g'); break;
+    case 'per': setPer(id, v || ''); break;
     case 'dec': stepCart(id, -1); break;
     case 'inc': stepCart(id, 1); break;
     case 'saveNota': saveNota(); break;
@@ -1200,7 +1222,7 @@ document.addEventListener('click', e => {
 $('#stockBs').addEventListener('click', e => { if (e.target.id === 'stockBs') closeStock(); });
 
 /* Naikkan VERSI tiap kali tampilan diubah: HP yang masih menyimpan versi lama akan memuat ulang sendiri. */
-const VERSI = 2026123001;
+const VERSI = 2026123002;
 let cekTerakhir = 0;
 async function cekVersi() {
   if (Date.now() - cekTerakhir < 60000) return;
