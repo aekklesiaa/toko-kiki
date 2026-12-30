@@ -40,7 +40,7 @@ label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:70
 .chip .x{border:0;background:transparent;color:var(--mu);font-size:16px;padding:0 2px;line-height:1}
 .seg{display:flex;background:#EDE5E9;border-radius:12px;padding:4px;gap:2px}
 .seg button{flex:1;min-height:38px;border:0;background:transparent;border-radius:9px;font-size:14px;font-weight:700;color:var(--mu)}
-.seg.per{display:inline-flex;margin-top:6px;padding:3px}.seg.per button{min-height:32px;padding:0 12px;font-size:12.5px;flex:none}
+.cper{flex:0 0 100%;display:flex;align-items:center;gap:8px}.cper .stepper{margin-left:auto}.seg.per{display:inline-flex;padding:3px}.seg.per button{min-height:32px;padding:0 12px;font-size:12.5px;flex:none}
 .seg button.on{background:#fff;color:var(--tx);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:2px 16px 16px}
 @media(min-width:520px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -104,7 +104,7 @@ nav.bn button.on{color:var(--p);font-weight:800}
 .bs{position:fixed;inset:0;z-index:45;background:rgba(31,26,28,.5);display:flex;align-items:flex-end;justify-content:center}
 .bs .panel{background:#fff;width:100%;max-width:560px;border-radius:24px 24px 0 0;padding:10px 18px calc(18px + env(safe-area-inset-bottom));max-height:92vh;overflow-y:auto}
 .grab{width:40px;height:5px;border-radius:3px;background:var(--bd2);margin:0 auto 14px}
-.citem{display:flex;gap:12px;padding:12px 14px;border-bottom:1px solid #F1EAEE;align-items:center}
+.citem{display:flex;flex-wrap:wrap;gap:12px;padding:12px 14px;border-bottom:1px solid #F1EAEE;align-items:center}
 .stepper{display:flex;align-items:center;border:1px solid var(--bd2);border-radius:12px;overflow:hidden;background:#fff;flex:none}
 .stepper button{width:38px;height:42px;border:0;background:#fff;font-size:20px;color:var(--p)}
 .stepper input{width:46px;height:42px;border:0;border-radius:0;padding:0;text-align:center;font-weight:800;box-shadow:none!important}
@@ -461,10 +461,9 @@ function renderCart() {
           <div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;line-height:1.25">${esc(l.p.nama)}</div>
             <div class="sku">${esc(l.p.sku)} · ${rp(l.harga)}/${usat(l)}</div>
             <div style="font-size:14px;font-weight:800;color:var(--p);margin-top:2px">${rp(l.sub)}</div>
-            ${hasGrosir(l.p) ? `<div class="seg per"><button class="${l.g ? '' : 'on'}" aria-pressed="${!l.g}" data-act="per" data-id="${esc(l.key)}" data-v="l">${UNITS.find(u => u[0] === unit(l.p))[1]}</button><button class="${l.g ? 'on' : ''}" aria-pressed="${l.g}" data-act="per" data-id="${esc(l.key)}" data-v="g">Grosir</button></div>` : ''}
-            ${l.g ? `<div class="sku" style="margin-top:3px">= ${qn(l.qty * GROSIR)} ${unit(l.p)}</div>` : ''}
             ${terpakai(l.p.id) > l.p.stok ? `<div class="warn">Stok tinggal ${qn(l.p.stok)} ${usat(l.p)}</div>` : ''}</div>
-          <div class="stepper"><button data-act="dec" data-id="${esc(l.key)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.key)}" aria-label="Jumlah ${l.satuan}"><button data-act="inc" data-id="${esc(l.key)}" aria-label="Tambah">+</button></div>
+          ${hasGrosir(l.p) ? `<div class="cper"><div class="seg per"><button class="${l.g ? '' : 'on'}" aria-pressed="${!l.g}" data-act="per" data-id="${esc(l.key)}" data-v="l">${UNITS.find(u => u[0] === unit(l.p))[1]}</button><button class="${l.g ? 'on' : ''}" aria-pressed="${l.g}" data-act="per" data-id="${esc(l.key)}" data-v="g">Grosir</button></div>${l.g ? `<span class="sku">= ${qn(l.qty * GROSIR)} ${usat(l.p)}</span>` : ''}` : ''}
+          <div class="stepper"><button data-act="dec" data-id="${esc(l.key)}" aria-label="Kurangi">−</button><input type="number" inputmode="decimal" step="0.5" min="0" value="${l.qty}" data-qty="${esc(l.key)}" aria-label="Jumlah ${l.satuan}"><button data-act="inc" data-id="${esc(l.key)}" aria-label="Tambah">+</button></div>${hasGrosir(l.p) ? '</div>' : ''}
         </div>`).join('') : '<div class="empty"><b>Keranjang kosong</b>Ketik SKU di kasir lalu tekan Enter, atau klik foto barang.</div>'}
         <button class="lnk" style="display:block;padding:13px 14px" data-act="closeCart">+ Tambah barang lagi</button>
       </div>
