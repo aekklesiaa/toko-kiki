@@ -344,12 +344,14 @@ function uniq_(a) {
 
 /** Satuan jual: lusin / pack / box. Data lama (kosong) = lusin. */
 function satuan_(v) { const s = str_(v).toLowerCase(); return s === 'pack' || s === 'box' ? s : 'lusin'; }
-function satuanPendek_(v) { const s = satuan_(v); return s === 'lusin' ? 'lsn' : s; }
+/** Satuan di baris nota: bisa juga "grosir" (1 grosir = 12 satuan barang). */
+function satuanNota_(v) { return str_(v).toLowerCase() === 'grosir' ? 'grosir' : satuan_(v); }
+function satuanPendek_(v) { const s = satuanNota_(v); return s === 'lusin' ? 'lsn' : s; }
 
 /** Total per satuan, mis. "12 lsn + 3 box". */
 function totalSatuan_(items) {
-  return ['lusin', 'pack', 'box'].map(function (u) {
-    const n = round2_(items.reduce(function (a, l) { return a + (satuan_(l.satuan) === u ? num_(l.qty) : 0); }, 0));
+  return ['grosir', 'lusin', 'pack', 'box'].map(function (u) {
+    const n = round2_(items.reduce(function (a, l) { return a + (satuanNota_(l.satuan) === u ? num_(l.qty) : 0); }, 0));
     return n ? n + ' ' + satuanPendek_(u) : '';
   }).filter(String).join(' + ');
 }
@@ -463,16 +465,16 @@ function addStock_(p, user) {
 /** Harga & modal grosir disimpan per 1 grosir = 12 lusin (atau 12 pack / 12 box). */
 const GROSIR = 12;
 
-/** Harga per satuan: 12 ke atas = harga grosir / 12; di bawahnya harga jual (kosong = harga grosir / 12). */
-function hargaFor_(r, qty) {
+/** Harga 1 satuan (atau 1 grosir). Harga per satuan kosong = harga grosir / 12. */
+function hargaFor_(r, perGrosir) {
   const g = num_(r.grosir), j = num_(r.jual);
-  return g > 0 && (qty >= GROSIR || !(j > 0)) ? g / GROSIR : j;
+  return perGrosir ? g : j > 0 ? j : g / GROSIR;
 }
 
-/** Modal per satuan, dengan aturan yang sama. */
-function modalFor_(r, qty) {
+/** Modal 1 satuan (atau 1 grosir); yang kosong dihitung dari yang satunya. */
+function modalFor_(r, perGrosir) {
   const mg = num_(r.modal_grosir), m = num_(r.modal);
-  return mg > 0 && ((num_(r.grosir) > 0 && qty >= GROSIR) || !(m > 0)) ? mg / GROSIR : m;
+  return perGrosir ? (mg > 0 ? mg : m * GROSIR) : (m > 0 ? m : mg / GROSIR);
 }
 
 /** Waktu nota: sekarang, atau tanggal bon lama yang dipilih (tidak boleh di masa depan). */
@@ -494,14 +496,19 @@ function createNota_(p, user) {
     const byId = {};
     rows.forEach(function (r) { byId[str_(r.id)] = r; });
 
+    const pakai = {}; // stok terpakai per barang (satu barang bisa ada di dua baris: per lusin dan per grosir)
     const lines = items.map(function (it) {
       const r = byId[str_(it.id)];
       if (!r) throw new Error('Ada barang yang sudah dihapus. Muat ulang data.');
       if (it.satuan && satuan_(it.satuan) !== satuan_(r.satuan)) throw new Error('Satuan ' + r.nama + ' sudah diganti. Muat ulang data, lalu cek jumlahnya.');
       const qty = round2_(num_(it.qty));
-      if (qty > num_(r.stok) + 1e-9) throw new Error(isAdmin_(user) ? 'Stok ' + r.nama + ' tidak cukup. Hubungi pemilik.' : 'Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
-      const harga = hargaFor_(r, qty), modal = modalFor_(r, qty);
-      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: satuan_(r.satuan), qty: qty, harga: round2_(harga), grosir: num_(r.grosir) > 0 && qty >= GROSIR, modal: round2_(modal), modalTotal: qty * modal, subtotal: Math.round(qty * harga), _r: r };
+      const perGrosir = it.per === 'grosir';
+      if (perGrosir && !(num_(r.grosir) > 0)) throw new Error('Harga grosir ' + r.nama + ' belum diisi. Muat ulang data.');
+      const keluar = round2_(qty * (perGrosir ? GROSIR : 1)), pid = str_(r.id);
+      pakai[pid] = (pakai[pid] || 0) + keluar;
+      if (pakai[pid] > num_(r.stok) + 1e-9) throw new Error(isAdmin_(user) ? 'Stok ' + r.nama + ' tidak cukup. Hubungi pemilik.' : 'Stok ' + r.nama + ' tinggal ' + round2_(num_(r.stok)) + ' ' + satuanPendek_(r.satuan) + '.');
+      const harga = hargaFor_(r, perGrosir), modal = modalFor_(r, perGrosir);
+      return { id: str_(r.id), sku: str_(r.sku), nama: str_(r.nama), satuan: perGrosir ? 'grosir' : satuan_(r.satuan), dasar: satuan_(r.satuan), keluar: keluar, qty: qty, harga: round2_(harga), grosir: perGrosir, modal: round2_(modal), modalTotal: qty * modal, subtotal: Math.round(qty * harga), _r: r };
     });
 
     const st = settings_();
@@ -509,7 +516,7 @@ function createNota_(p, user) {
     const now = waktuNota_(p.waktu);
     const omzet = lines.reduce(function (a, l) { return a + l.subtotal; }, 0);
     const modal = lines.reduce(function (a, l) { return a + l.modalTotal; }, 0);
-    const totalLusin = round2_(lines.reduce(function (a, l) { return a + (l.satuan === 'lusin' ? l.qty : 0); }, 0)); // hanya barang bersatuan lusin
+    const totalLusin = round2_(lines.reduce(function (a, l) { return a + (l.dasar === 'lusin' ? l.keluar : 0); }, 0)); // hanya barang bersatuan lusin
     const sumber = p.sumber === 'wa' ? 'WA' : 'Toko';
 
     const s = sh_('barang');
@@ -517,11 +524,11 @@ function createNota_(p, user) {
     const riwayat = [];
     const updated = [];
     lines.forEach(function (l) {
-      const baru = round2_(num_(l._r.stok) - l.qty);
+      const baru = round2_(num_(l._r.stok) - l.keluar);
       s.getRange(l._r._row, stokCol).setValue(baru);
       l._r.stok = baru;
       updated.push(product_(l._r));
-      riwayat.push({ waktu: now, jenis: 'Keluar', sku: l.sku, nama: l.nama, jumlah: -l.qty, stok_setelah: baru, keterangan: 'Nota #' + no + (str_(p.pembeli) ? ' · ' + str_(p.pembeli) : ''), oleh: user.nama, satuan: l.satuan });
+      riwayat.push({ waktu: now, jenis: 'Keluar', sku: l.sku, nama: l.nama, jumlah: -l.keluar, stok_setelah: baru, keterangan: 'Nota #' + no + (str_(p.pembeli) ? ' · ' + str_(p.pembeli) : ''), oleh: user.nama, satuan: l.dasar });
     });
 
     const cleanLines = lines.map(function (l) { return { id: l.id, sku: l.sku, nama: l.nama, satuan: l.satuan, qty: l.qty, harga: l.harga, grosir: l.grosir, modal: l.modal, subtotal: l.subtotal }; });
@@ -584,8 +591,8 @@ function rp_(n) {
 
 function notaHtml_(n, st) {
   const tgl = Utilities.formatDate(new Date(n.waktu), TZ, 'dd/MM/yyyy HH:mm');
-  const rows = n.items.map(function (l) {
-    return '<tr><td>' + esc_(l.nama) + '<div class="m">' + esc_(l.sku) + '</div></td><td class="r">' + l.qty + ' ' + satuanPendek_(l.satuan) + '</td><td class="r">' + rp_(l.harga) + '</td><td class="r">' + rp_(l.subtotal) + '</td></tr>';
+  const rows = n.items.map(function (l, i) {
+    return '<tr><td>' + (i + 1) + '</td><td>' + esc_(l.nama) + '<div class="m">' + esc_(l.sku) + '</div></td><td class="r">' + l.qty + ' ' + satuanPendek_(l.satuan) + '</td><td class="r">' + rp_(l.harga) + '</td><td class="r">' + rp_(l.subtotal) + '</td></tr>';
   }).join('');
   return '<html><head><meta charset="utf-8"><style>' +
     'body{font-family:Arial,sans-serif;font-size:11pt;color:#1F1A1C;margin:28px}' +
@@ -598,8 +605,8 @@ function notaHtml_(n, st) {
     '<div class="m">' + esc_(st.alamat) + (st.wa ? '<br>WA ' + esc_(st.wa) : '') + '</div>' +
     '<table style="margin-top:16px"><tr><td><b>Nota #' + esc_(n.no) + '</b><div class="m">' + tgl + ' · ' + esc_(n.sumber) + '</div></td>' +
     '<td class="r">Kepada:<br><b>' + esc_(n.pembeli || '-') + '</b></td></tr></table>' +
-    '<table><tr><th>Barang</th><th class="r">Jumlah</th><th class="r">Harga satuan</th><th class="r">Subtotal</th></tr>' + rows +
-    '<tr class="tot"><td>Total</td><td class="r">' + (n.items.length ? totalSatuan_(n.items) : n.totalLusin + ' lsn') + '</td><td></td><td class="r">Rp ' + rp_(n.omzet) + '</td></tr></table>' +
+    '<table><tr><th>No</th><th>Barang</th><th class="r">Jumlah</th><th class="r">Harga satuan</th><th class="r">Subtotal</th></tr>' + rows +
+    '<tr class="tot"><td colspan="2">Total</td><td class="r">' + (n.items.length ? totalSatuan_(n.items) : n.totalLusin + ' lsn') + '</td><td></td><td class="r">Rp ' + rp_(n.omzet) + '</td></tr></table>' +
     (n.catatan ? '<div class="m" style="margin-top:8px">Catatan: ' + esc_(n.catatan) + '</div>' : '') +
     '<div class="box">' + (st.rekening ? 'Rekening: <b>' + esc_(st.rekening) + '</b><br>' : '') +
     (st.perhatian ? '<span class="m">Perhatian: ' + esc_(st.perhatian) + '</span>' : '') + '</div>' +
